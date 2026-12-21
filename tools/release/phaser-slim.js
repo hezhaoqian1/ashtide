@@ -54,11 +54,9 @@ import 'phaser/src/gameobjects/graphics/GraphicsFactory.js';
 import 'phaser/src/gameobjects/image/ImageFactory.js';
 import 'phaser/src/gameobjects/text/TextFactory.js';
 
-// Scale, Textures & Renderer constants
+// Scale & Textures barrels (BlendModes & ScaleModes are exposed directly via CONST)
 import Scale from 'phaser/src/scale/index.js';
 import Textures from 'phaser/src/textures/index.js';
-import BlendModes from 'phaser/src/renderer/BlendModes.js';
-import ScaleModes from 'phaser/src/renderer/ScaleModes.js';
 
 // Reference side-effect plugin imports so strict tree-shaking retains their registrations
 void [ScenePlugin, KeyboardPlugin];
@@ -66,7 +64,6 @@ void [ScenePlugin, KeyboardPlugin];
 const Phaser = Extend(
   false,
   {
-    BlendModes,
     Cameras: {
       Scene2D: {
         BaseCamera,
@@ -102,7 +99,6 @@ const Phaser = Extend(
       Pointer,
     },
     Scale,
-    ScaleModes,
     Scene,
     Scenes: {
       Events: SceneEvents,

@@ -1,7 +1,7 @@
 import { TIDEBRINGER_BY_ID, getTidebringerWarningLeadTicks } from '../data/tidebringers';
 import { lerpHexColor, type BossExplosionStageKind } from './bossDeathFx';
 import type { BossFormIndex, BossFormVisualProfile } from './bossPresentation';
-import { clamp, clamp01, lerp } from './config';
+import { clamp, clamp01, lerp, resolveSafeIntensity01 } from './config';
 
 /** Reference asphalt tone used for WCAG 1.4.11 contrast verification (matches BOSS_ASPHALT_HEX). */
 export const TIDEBRINGER_ASPHALT_HEX = 0x25282f;
@@ -1545,8 +1545,12 @@ export function resolveBossAbilityVisual(
 
   const safeProgress = clamp01(sanitizeFinite(progress, 0));
   const safePulse = clamp01(sanitizeFinite(pulse01, 0));
-  const clampedIntensity = clamp01(sanitizeFinite(flashIntensity, 1));
-  const effectiveFlash = flashEnabled ? clampedIntensity : 0;
+  const effectiveFlash =
+    flashEnabled !== true
+      ? 0
+      : Number.isNaN(flashIntensity)
+        ? 1
+        : resolveSafeIntensity01(true, flashIntensity);
   const flashVisible = effectiveFlash > 0;
 
   const ringSteadyAlpha = lerp(

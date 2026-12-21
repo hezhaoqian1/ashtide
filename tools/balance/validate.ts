@@ -2430,11 +2430,13 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               const optColdHoverFr = calc4TierSustainedFr(baseGross, coldCool, 1, 1);
               if (!(optRedlineFr > 1e-9)) continue;
               const baseHits = Math.max(1, Math.trunc(t.stats.pierce));
-              // [Commit 7J / #766 Core Slice AX R2] tidereel coldBorePierceBonus is outbound-only (src/sim/engine.ts:8441-8461)
+              const pelletCount = Math.max(1, Math.trunc(t.stats.projectileCount));
+              // [Commit 7L / #800 Core Slice BC R2] Multi-pellet turrets grant coldPierceBonus strictly to the center pellet
+              // (src/sim/engine.ts:8374-8376), and tidereel applies it outbound-only (src/sim/engine.ts:8627-8646).
               const pierceGainMult =
                 t.delivery === 'returning_blade'
-                  ? (2 * baseHits + cp) / (2 * baseHits)
-                  : (baseHits + cp) / baseHits;
+                  ? (2 * pelletCount * baseHits + cp) / (2 * pelletCount * baseHits)
+                  : (pelletCount * baseHits + cp) / (pelletCount * baseHits);
               const baseRedlineUnsh = optRedlineFr * 1.45;
               const t0UnshRatio = (t0Fr852 * eff.coldDamageMultiplier * pierceGainMult) / baseRedlineUnsh;
               const hoverUnshRatio = (optColdHoverFr * eff.coldDamageMultiplier * pierceGainMult) / baseRedlineUnsh;
@@ -2444,7 +2446,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             }
             if (crushed852.length > 0) {
               warnings.push(
-                `card[${card.id}][cold_bore_burst]: coldPierceBonus=+${cp} unshielded multi-target T0/cold-hover DPS crushes optimal Redline hover on [${crushed852.join(', ')}] (src/sim/engine.ts:8441-8461,8526-8548)`,
+                `card[${card.id}][cold_bore_burst]: coldPierceBonus=+${cp} unshielded multi-target T0/cold-hover DPS crushes optimal Redline hover on [${crushed852.join(', ')}] (src/sim/engine.ts:8374-8376,8627-8646,8711-8735)`,
               );
             }
           }
@@ -5282,6 +5284,17 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               `${cardContext}[aegis_shield_discharge]: in-combat solo cap mismatch (copy claims solo cap 24 while live cardsExpansion.ts:6487-6500 clamps forging to minMaxBarrier=${effect.minMaxBarrier} then truncates to 24 on tide clear)`,
             );
           }
+          // [Commit 7L / R90-5] Monitor undisclosed #800 Core Slice BC joint 1.65x/+40% cap with #07 cold_bore_burst (src/sim/engine.ts:8119-8286)
+          if (
+            typeof rc49 === 'string' &&
+            isFiniteNum(effect.empoweredDamageMultiplier) &&
+            effect.empoweredDamageMultiplier > 1.15 + 1e-9 &&
+            !/(?:165%|1\.65)/.test(rc49)
+          ) {
+            warnings.push(
+              `${cardContext}[aegis_shield_discharge]: ruleChangeSummary omits #07 cold-bore joint 1.65x/+40% empower cap (src/data/cardsExpansion.ts:1259-1260; src/sim/engine.ts:8119-8286)`,
+            );
+          }
         }
         return { hasDownside: hasUnemp && hasVuln };
       }
@@ -7768,6 +7781,16 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         ) {
           errors.push(`${cardContext}[choke_bore_sabot]: firstPierceHeatRefundRatio must be in [0, 0.20]`);
         }
+        // [Commit 7L / R90-5] Monitor undisclosed #787 Core Slice BA #22/#26 lock-cool suppression on first-pierce heat refund (src/sim/cardsExpansion.ts:6972-6986)
+        if (firstPierceRefund !== undefined && isFiniteNum(firstPierceRefund) && firstPierceRefund > 0) {
+          const cardObj32 = (bundle.expansionCards ?? []).find((c) => c !== null && c !== undefined && c.id === cardId);
+          const rc32 = cardObj32?.ruleHook?.ruleChangeSummary;
+          if (typeof rc32 === 'string' && !rc32.includes('锁冷')) {
+            warnings.push(
+              `${cardContext}[choke_bore_sabot]: ruleChangeSummary omits #22/#26 lock-cool suppression of first-pierce heat refund (src/data/cardsExpansion.ts:1848; src/sim/cardsExpansion.ts:6972-6986)`,
+            );
+          }
+        }
         return { hasDownside: validFireRateTax && validHeatTax };
       }
 
@@ -8177,6 +8200,16 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           if (t.delivery === 'breach_scatter' && !excludedSet.has(t.id)) {
             errors.push(
               `${cardContext}[storm_pylon_surge_tide]: must exclude close-range breach_scatter turret "${t.id}" (cannot contest long-range boosted spitters)`,
+            );
+          }
+        }
+        // [Commit 7L / R90-5] Monitor undisclosed #799 Core Slice BB shared #02 9.2/s cap & #787 BA #22/#26 lock-cool suppression (src/sim/cardsExpansion.ts:11882-11912)
+        if (isFiniteNum(effect.heatVentOnKill) && effect.heatVentOnKill > 0) {
+          const cardObj48 = (bundle.expansionCards ?? []).find((c) => c !== null && c !== undefined && c.id === cardId);
+          const rc48 = cardObj48?.ruleHook?.ruleChangeSummary;
+          if (typeof rc48 === 'string' && (!rc48.includes('锁冷') || !rc48.includes('共享'))) {
+            warnings.push(
+              `${cardContext}[storm_pylon_surge_tide]: ruleChangeSummary omits shared #02 9.2/s kill-vent budget cap and #22/#26 lock-cool suppression (src/data/cardsExpansion.ts:1963; src/sim/cardsExpansion.ts:11882-11912)`,
             );
           }
         }
@@ -13412,9 +13445,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       }
     }
 
-    // [Commit 7K / R87-1 (#48+#02), R87-2 (#32+#26), R87-4 (#47+#45), R88-1 (#07+#49), R88-2 (#26+#49), R88-3 (#08+#31), R88-4 (#41+#06), R89-1 (#20+#21/#51/#58)]
-    // Note: R87-1 #48/#32 vs #22/#26 lock-cool was already closed by #787 Core Slice BA@f077a593 (src/sim/cardsExpansion.ts:3847,6968,11834);
-    // #48 + #02 uncoordinated kill-vent stacking (src/sim/cardsExpansion.ts:11795-11860) remains monitored until Core Slice BB lands.
+    // [Commit 7K -> 7L / R87-2, R87-4, R88-2, R88-3, R89-1, R90-1, R90-2, R90-3]
+    // Retired in Commit 7L:
+    // - R87-1 (#48+#02) closed by #799 Core Slice BB R2@0789c805 (src/sim/cardsExpansion.ts:11882-11912 shared killHeatRefundBudget);
+    // - R88-1 (#07+#49) & R88-4 (#41+#06) closed by #800 Core Slice BC R2@c7ee77a2 (src/sim/engine.ts:8119-8286,3145-3153,23996-24004).
     const validCombinedCards7K = combinedCards.filter(
       (c): c is DraftableCardDef =>
         c !== null &&
@@ -13434,25 +13468,6 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     };
 
     for (const a of validCombinedCards7K) {
-      // R87-1: #48 storm_pylon_surge_tide + #02 kill_heat_vent uncoordinated kill-vent stacking
-      const stormEff = findEffKind7K(a, 'storm_pylon_surge_tide');
-      if (stormEff && isFiniteNum(stormEff.heatVentOnKill) && stormEff.heatVentOnKill > 0) {
-        const stormCdSec =
-          isFiniteNum(stormEff.chainCooldownSec) && stormEff.chainCooldownSec > 0 ? stormEff.chainCooldownSec : 0.45;
-        const stormVentPerSec = stormEff.heatVentOnKill / stormCdSec;
-        for (const b of validCombinedCards7K) {
-          if (b.id === a.id || !canCoDraft(a, b)) continue;
-          const kvEff = findEffKind7K(b, 'kill_heat_vent');
-          if (!kvEff || !isFiniteNum(kvEff.maxHeatRefundPerSec) || !(stormVentPerSec > kvEff.maxHeatRefundPerSec + 1e-9)) continue;
-          const shared = sharedTurretsForPair7K(a, b);
-          if (shared.length > 0) {
-            warnings.push(
-              `cross-card storm-pylon+kill-vent: ${a.id} (${stormVentPerSec.toFixed(2)}/s uncoordinated kill vent) bypasses ${b.id} ${kvEff.maxHeatRefundPerSec.toFixed(1)}/s shared kill-vent cap on [${shared.join(', ')}] (src/sim/cardsExpansion.ts:11795-11860)`,
-            );
-          }
-        }
-      }
-
       // R87-2: #32 choke_bore_sabot + #26 cryo_inversion_redline zero-overheat auto-pick combo
       const chokeEff = findEffKind7K(a, 'choke_bore_sabot');
       if (chokeEff && isFiniteNum(chokeEff.spreadMultiplier) && chokeEff.spreadMultiplier <= 0.35 + 1e-9 && isFiniteNum(chokeEff.pierceBonus) && chokeEff.pierceBonus >= 2) {
@@ -13481,27 +13496,6 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           if (shared.length > 0) {
             warnings.push(
               `cross-card twin-beam+slag-contagion: ${a.id} applies 0 on-hit status (only 0.43s proximity pulse slow), causing ${b.id} ${((slagEff.cleanTargetDamageMultiplier - 1) * 100).toFixed(1)}% clean-target tax to regress 2-target weave (0.98x-0.99x) and collapse solo Boss DPS to 0.69x on [${shared.join(', ')}] (src/sim/cardsExpansion.ts:11049-11050; src/sim/engine.ts:9968-9970)`,
-            );
-          }
-        }
-      }
-
-      // R88-1: #07 cold_bore_burst + #49 aegis_shield_discharge unbounded burst bypassing 1.65x / +0.40 / 2.25x joint caps
-      const cbEff881 = findEffKind7K(a, 'cold_bore_burst');
-      if (cbEff881 && isFiniteNum(cbEff881.coldDamageMultiplier) && cbEff881.coldDamageMultiplier > 1) {
-        const cbSh881 = isFiniteNum(cbEff881.coldShieldDamageMultiplier) ? cbEff881.coldShieldDamageMultiplier : 1;
-        const cbShred881 = isFiniteNum(cbEff881.coldArmorShredBonus) ? cbEff881.coldArmorShredBonus : 0;
-        for (const b of validCombinedCards7K) {
-          if (b.id === a.id || !canCoDraft(a, b)) continue;
-          const aegisEff = findEffKind7K(b, 'aegis_shield_discharge');
-          if (!aegisEff || !isFiniteNum(aegisEff.empoweredDamageMultiplier)) continue;
-          const rawDir = cbEff881.coldDamageMultiplier * aegisEff.empoweredDamageMultiplier;
-          if (!(rawDir > 1.65 + 1e-9)) continue;
-          const aegisShred = isFiniteNum(aegisEff.empoweredArmorShredBonus) ? aegisEff.empoweredArmorShredBonus : 0;
-          const shared = sharedTurretsForPair7K(a, b);
-          if (shared.length > 0) {
-            warnings.push(
-              `cross-card cold-bore+aegis-discharge: ${a.id} + ${b.id} bypasses Core Slice AU/AX 1.65x/+0.40/2.25x caps (${rawDir.toFixed(2)}x dir, ${(rawDir * cbSh881).toFixed(2)}x shield, +${((cbShred881 + aegisShred) * 100).toFixed(0)}% shred) on [${shared.join(', ')}] (src/sim/engine.ts:220-223,8021-8070,8116-8144; src/sim/cardsExpansion.ts:4250-4335)`,
             );
           }
         }
@@ -13551,17 +13545,165 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         }
       }
 
-      // R88-4: #41 volatile_ashfall_tide + #06 tide_rush_wager breachDamageTakenMultiplier bypass
-      const volEff884 = findEffKind7K(a, 'volatile_ashfall_tide');
-      if (volEff884 && isFiniteNum(volEff884.nearBlastTurretDamage) && volEff884.nearBlastTurretDamage > 0) {
+      // R90-1: #07 cold_bore_burst + #21 throttle_gearshift_surge zero-overheat Cold-Bore cycle domination & >2.25x triple shield bypass
+      const cbEff901 = findEffKind7K(a, 'cold_bore_burst');
+      if (
+        cbEff901 &&
+        isFiniteNum(cbEff901.coldThreshold) &&
+        cbEff901.coldThreshold > 0 &&
+        isFiniteNum(cbEff901.coldDamageMultiplier) &&
+        cbEff901.coldDamageMultiplier > 1 &&
+        isFiniteNum(cbEff901.passiveCoolMultiplier) &&
+        cbEff901.passiveCoolMultiplier > 0
+      ) {
+        const cbThr = cbEff901.coldThreshold;
+        const cbDmg = cbEff901.coldDamageMultiplier;
+        const cbCool = cbEff901.passiveCoolMultiplier;
+        const t0Tier = THROTTLE_TIERS[0];
+        const surgeTiers = [THROTTLE_TIERS[2], THROTTLE_TIERS[3]];
         for (const b of validCombinedCards7K) {
           if (b.id === a.id || !canCoDraft(a, b)) continue;
-          const wagerEff = findEffKind7K(b, 'tide_rush_wager');
-          if (!wagerEff || !isFiniteNum(wagerEff.breachDamageTakenMultiplier) || !(wagerEff.breachDamageTakenMultiplier > 1 + 1e-9)) continue;
+          const gsEff = findEffKind7K(b, 'throttle_gearshift_surge');
+          if (!gsEff) continue;
+          const trigCd = Number(gsEff.triggerCooldownSec);
+          const winSec = Number(gsEff.windowSec);
+          const staleSec = Number(gsEff.staleTierThresholdSec);
+          const maxS = Number(gsEff.maxShots);
+          const sHeat = Number(gsEff.surgeHeatMultiplier);
+          const stHeat = Number(gsEff.staleTierHeatMultiplier);
+          const sDmg = Number(gsEff.surgeDamageMultiplier);
+          const sCrit = isFiniteNum(gsEff.bonusCritChance) ? gsEff.bonusCritChance : 0;
+          if (
+            !isFiniteNum(trigCd) ||
+            trigCd <= 0 ||
+            !isFiniteNum(winSec) ||
+            winSec <= 0 ||
+            !isFiniteNum(staleSec) ||
+            !isFiniteNum(maxS) ||
+            maxS < 1 ||
+            !isFiniteNum(sHeat) ||
+            !(sHeat < 1 - 1e-9) ||
+            !isFiniteNum(stHeat) ||
+            !isFiniteNum(sDmg) ||
+            !(sDmg > 1 + 1e-9 || sCrit > 1e-9)
+          ) {
+            continue;
+          }
+          const sharedIds = sharedTurretsForPair7K(a, b);
+          const domTurrets901: string[] = [];
+          for (const t of bundle.turrets) {
+            if (
+              !sharedIds.includes(t.id) ||
+              !isFiniteNum(t.stats.fireRate) ||
+              t.stats.fireRate <= 0 ||
+              !isFiniteNum(t.stats.heatPerShot) ||
+              t.stats.heatPerShot <= 0 ||
+              !isFiniteNum(t.stats.coolPerSec) ||
+              t.stats.coolPerSec <= 0
+            ) {
+              continue;
+            }
+            const baseGross = t.stats.fireRate * t.stats.heatPerShot;
+            const optRedFr = calc4TierSustainedFr(baseGross, t.stats.coolPerSec, 1, 1);
+            if (!(optRedFr > 1e-9)) continue;
+            const baseRedDps = optRedFr * 1.45;
+            const cc = isFiniteNum(t.stats.critChance) ? Math.min(1, Math.max(0, t.stats.critChance)) : 0;
+            const cm = isFiniteNum(t.stats.critMultiplier) ? Math.max(1, t.stats.critMultiplier) : 1;
+            const baseCritEv = 1 + cc * (cm - 1);
+            const surgeCritEv = 1 + Math.min(1, cc + sCrit) * (cm - 1);
+            const critLift = baseCritEv > 1e-9 ? surgeCritEv / baseCritEv : 1;
+            const coldCool = t.stats.coolPerSec * cbCool;
+            let bestRatio = 0;
+            let bestPeak = 0;
+            for (const tier of surgeTiers) {
+              const maxCapDur = Math.min(trigCd, winSec, maxS / (t.stats.fireRate * tier.fireRateMult));
+              const staleDur = Math.max(0, trigCd - staleSec);
+              const surgeGross = baseGross * tier.fireRateMult * tier.heatPerShotMult * sHeat;
+              const t0Gross = baseGross * t0Tier.fireRateMult * t0Tier.heatPerShotMult;
+              const peakBoundDur =
+                surgeGross > coldCool + 1e-9 ? cbThr / (surgeGross - coldCool) : maxCapDur;
+              const cycleBoundDur =
+                surgeGross > t0Gross + 1e-9
+                  ? (coldCool * trigCd - t0Gross * (trigCd + staleDur * Math.max(0, stHeat - 1))) /
+                    (surgeGross - t0Gross)
+                  : maxCapDur;
+              const sDur = Math.min(maxCapDur, peakBoundDur, cycleBoundDur);
+              if (!(sDur > 1e-6)) continue;
+              const t0Dur = Math.max(0, trigCd - sDur);
+              const peakHeat = Math.max(0, (surgeGross - coldCool) * sDur);
+              const cycleAvgDps =
+                (sDur * tier.fireRateMult * cbDmg * sDmg * critLift + t0Dur * t0Tier.fireRateMult * cbDmg) / trigCd;
+              const ratio = cycleAvgDps / baseRedDps;
+              if (ratio > bestRatio) {
+                bestRatio = ratio;
+                bestPeak = peakHeat;
+              }
+            }
+            if (bestRatio > 1.03 + 1e-9) {
+              domTurrets901.push(`${t.id}(${bestRatio.toFixed(3)}x,peak=${bestPeak.toFixed(1)}%)`);
+            }
+          }
+          if (domTurrets901.length > 0) {
+            warnings.push(
+              `cross-card cold-bore+gearshift-surge: ${a.id} + ${b.id} sustains 0%-overheat Cold-Bore surge cycle beating optimal Redline & bypassing #800 BC joint caps on [${domTurrets901.join(', ')}] (src/sim/cardsExpansion.ts:4110-4145; src/sim/engine.ts:8119-8286)`,
+            );
+          }
+        }
+      }
+
+      // R90-2: Residual #787 Core Slice BA lock-cool refund bypasses in #02 kill_heat_vent & #23 quench_discharge_cone
+      const kvEff902 = findEffKind7K(a, 'kill_heat_vent');
+      if (kvEff902 && isFiniteNum(kvEff902.heatRefund) && kvEff902.heatRefund > 0) {
+        for (const b of validCombinedCards7K) {
+          if (b.id === a.id || !canCoDraft(a, b)) continue;
+          const isLockCoolCard =
+            findEffKind7K(b, 'cryo_inversion_redline') !== undefined ||
+            findEffKind7K(b, 'redline_governor_valve') !== undefined;
+          if (!isLockCoolCard) continue;
           const shared = sharedTurretsForPair7K(a, b);
           if (shared.length > 0) {
             warnings.push(
-              `cross-card volatile-ashfall+wager-bypass: ${a.id} ${volEff884.nearBlastTurretDamage}-dmg near-blast silently omits ${b.id} ${wagerEff.breachDamageTakenMultiplier.toFixed(2)}x breachDamageTakenMultiplier on both near-kill and breach across [${shared.join(', ')}] (src/sim/engine.ts:3097-3102,23736-23741)`,
+              `cross-card lock-cool-refund-bypass: ${a.id} applyKillHeatVent (${kvEff902.heatRefund}/kill) and deferred refunds bypass ${b.id} isExpansionCoolingRefundBlocked on [${shared.join(', ')}] (src/sim/engine.ts:2719-2765,22449-22520)`,
+            );
+          }
+        }
+      }
+      const qEff902 = findEffKind7K(a, 'quench_discharge_cone');
+      if (qEff902 && isFiniteNum(qEff902.maxVentHeat) && qEff902.maxVentHeat > 0) {
+        for (const b of validCombinedCards7K) {
+          if (b.id === a.id || !canCoDraft(a, b)) continue;
+          if (findEffKind7K(b, 'redline_governor_valve') === undefined) continue;
+          const shared = sharedTurretsForPair7K(a, b);
+          if (shared.length > 0) {
+            warnings.push(
+              `cross-card lock-cool-refund-bypass: ${a.id} quench_discharge_cone vents up to ${qEff902.maxVentHeat} heat inside ${b.id} cooling-locked Redline without isRedlineGovernorCoolingLocked check on [${shared.join(', ')}] (src/sim/cardsExpansion.ts:3554-3600)`,
+            );
+          }
+        }
+      }
+
+      // R90-3: #51 slag_plate_converter + active #14 hold_fire_field_repair binary hp<maxHp dual-regime defect
+      const slagEff903 = findEffKind7K(a, 'slag_plate_converter');
+      if (slagEff903 && isFiniteNum(slagEff903.conversionMultiplier) && slagEff903.conversionMultiplier > 0) {
+        for (const b of validCombinedCards7K) {
+          if (b.id === a.id || !canCoDraft(a, b)) continue;
+          const repEff903 = findEffKind7K(b, 'hold_fire_field_repair');
+          if (
+            !repEff903 ||
+            !isFiniteNum(repEff903.postHoldEmpowerSec) ||
+            !(repEff903.postHoldEmpowerSec > 0) ||
+            (!((isFiniteNum(repEff903.postHoldDamageMultiplier) && repEff903.postHoldDamageMultiplier > 1 + 1e-9) ||
+              (isFiniteNum(repEff903.postHoldArmorShredBonus) && repEff903.postHoldArmorShredBonus > 1e-9)))
+          ) {
+            continue;
+          }
+          const shared = sharedTurretsForPair7K(a, b);
+          if (shared.length > 0) {
+            const maxPerTide14 = isFiniteNum(repEff903.maxRepairPerTide) ? repEff903.maxRepairPerTide : 18;
+            const maxVolleys14 = isFiniteNum(repEff903.postHoldMaxVolleys) ? Math.trunc(repEff903.postHoldMaxVolleys) : 6;
+            const repeats = Math.floor(maxPerTide14 / 1.5);
+            warnings.push(
+              `cross-card slag-plate+field-repair-empower: ${a.id} + active ${b.id} binary state.hp<state.maxHp gate yields 0% empower & -30% tide barrier at full HP vs permanent ${repeats}x/tide (${repeats * maxVolleys14} volleys) behind-shield empower after any 0.01 HP scratch on [${shared.join(', ')}] (src/sim/engine.ts:9171-9218)`,
             );
           }
         }
@@ -14088,6 +14230,9 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         ['charge_release_cadence', 'casing_bypass_core', '0.84x pierced unshielded tax sabotages #08 +1 pierce line (-6.0%..-20.4% DPS) and stacks 24.38/shot mawbore Redline singularity (src/data/cardsExpansion.ts:2342-2350; src/sim/engine.ts:4637-4643,9931-9932)'],
         // [Commit 7K / R89-4] #44 -> #42 synergyPartnerIds trap: zero mutual proc & double direct-damage tax (0.920x 2-heavy, 0.8096x soft-target; src/data/cardsExpansion.ts:2506-2510; src/sim/cardsExpansion.ts:11285-11315; src/sim/engine.ts:9977)
         ['shred_resonance_arc', 'arc_conductor_web', 'zero mutual proc and uncompensated 0.92x/0.88x double tax regress 2-heavy DPS to 0.920x (4/6 turrets) and soft targets to 0.8096x (src/data/cardsExpansion.ts:2506-2510; src/sim/cardsExpansion.ts:11285-11315; src/sim/engine.ts:9977)'],
+        // [Commit 7L / R90-4] #55 -> #28 (#1 synergyPartnerIds) & #32 -> #31 anti-synergy traps
+        ['shoulder_autocannon_pair', 'skewer_rupture_ramp', 'zero mutual proc (pierceLeft=0) and 0.94x RoF / 1.08x heat regress 3-6 target pierce-line efficiency by -2.9%..-5.6% across all 3 shared turrets (src/data/cardsExpansion.ts:2686-2689; src/sim/cardsExpansion.ts:7952-8015)'],
+        ['choke_bore_sabot', 'casing_bypass_core', '0.84x pierced unshielded tax inverts #32 2nd-hit ramp to 0.966x (-16.4%..-20.8% pierce-line DPS) and stacks 21.98/26.38 mawbore Redline singularity (src/data/cardsExpansion.ts:2499; src/sim/engine.ts:10095-10108)'],
       ];
       // [Commit 7I / R85-5] Conditional anti-synergy pairs that activate specifically when #14 postHoldEmpower is enabled
       const hasActivePostHoldEmpower = (c: DraftableCardDef): boolean =>
@@ -14104,9 +14249,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           );
         });
       const conditionalEmpower14Pairs: ReadonlyArray<readonly [string, string, string]> = [
-        ['cold_bore_burst', 'hold_fire_field_repair', 'R83-3 joint cap (src/sim/engine.ts:8000-8048) clips 61.6%-100% of active #14 postHoldEmpower (+7.2% shielded gain despite 1.12s-2.05s hold)'],
-        ['hold_fire_field_repair', 'manual_vent_barrier', 'barrier absorbs hits at full HP (src/sim/engine.ts:8988-9031), locking active #14 postHoldEmpower (>=1.5 HP heal gate) at 0% uptime'],
-        ['hold_fire_field_repair', 'aegis_shield_discharge', 'forged barrier absorbs hits at full HP (src/sim/engine.ts:8988-9031), locking active #14 postHoldEmpower (>=1.5 HP heal gate) at 0% uptime'],
+        ['cold_bore_burst', 'hold_fire_field_repair', 'R83-3 joint cap (src/sim/engine.ts:8119-8286) clips 61.6%-100% of active #14 postHoldEmpower (+7.2% shielded gain despite 1.12s-2.05s hold)'],
+        ['hold_fire_field_repair', 'manual_vent_barrier', 'barrier absorbs hits at full HP (src/sim/engine.ts:9171-9218), locking active #14 postHoldEmpower (>=1.5 HP heal gate) at 0% uptime'],
+        ['hold_fire_field_repair', 'aegis_shield_discharge', 'forged barrier absorbs hits at full HP (src/sim/engine.ts:9171-9218), locking active #14 postHoldEmpower (>=1.5 HP heal gate) at 0% uptime'],
+        ['slag_plate_converter', 'hold_fire_field_repair', 'binary state.hp<state.maxHp gate yields 0% empower & -30% tide barrier at full HP vs permanent 12x/tide behind-shield empower after 0.01 HP scratch (src/data/cardsExpansion.ts:2573; src/sim/engine.ts:9171-9218)'],
       ];
       const cardByIdCombined = new Map<string, DraftableCardDef>();
       for (const c of combinedCards) {

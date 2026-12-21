@@ -56,6 +56,7 @@ import {
   ROAD_TO_WORLD_SCALE,
   SHIELD_HARDNESS_BONUS,
   TICK_RATE,
+  clearScratchArray,
 } from './constants.ts';
 import { nextFloat, nextRange } from './rng.ts';
 import {
@@ -196,7 +197,7 @@ function resolveForcedTimeoutSpawnPos(
   const fullSpan = Math.max(0, rawMaxX - rawMinX);
 
   let topMostEdgeY = Number.POSITIVE_INFINITY;
-  entryBandAshersScratch.length = 0;
+  clearScratchArray(entryBandAshersScratch);
   try {
     const asherLen = ashers.length;
     for (let ai = 0; ai < asherLen; ai += 1) {
@@ -328,7 +329,7 @@ function resolveForcedTimeoutSpawnPos(
         : (fullRightFlankMin + rawMaxX) * 0.5
       : clamp(baseX, rawMinX, rawMaxX);
   } finally {
-    entryBandAshersScratch.length = 0;
+    clearScratchArray(entryBandAshersScratch);
   }
 }
 const FAST_FORWARD_FINAL_TIDE_TRAP_CARD_ID = 'tide-blood-surge';
@@ -1763,8 +1764,8 @@ export function spawnAsherFromSpec(
       y = forcedSpawnYScratch;
     } else {
       const span = Math.max(0, maxX - minX);
-      spawnCandidatesScratch.length = 0;
-      entryBandAshersScratch.length = 0;
+      clearScratchArray(spawnCandidatesScratch);
+      clearScratchArray(entryBandAshersScratch);
 
       try {
         if (splitFlanks) {
@@ -1942,8 +1943,8 @@ export function spawnAsherFromSpec(
         }
         x = bestX;
       } finally {
-        spawnCandidatesScratch.length = 0;
-        entryBandAshersScratch.length = 0;
+        clearScratchArray(spawnCandidatesScratch);
+        clearScratchArray(entryBandAshersScratch);
       }
     }
   }
@@ -2630,7 +2631,7 @@ function hasEntryLineSpawnClearance(
   const ashers = state.ashers;
   const asherLen = ashers.length;
 
-  entryBandAshersScratch.length = 0;
+  clearScratchArray(entryBandAshersScratch);
   try {
     for (let ai = 0; ai < asherLen; ai += 1) {
       const other = ashers[ai]!;
@@ -2689,7 +2690,7 @@ function hasEntryLineSpawnClearance(
     }
     return false;
   } finally {
-    entryBandAshersScratch.length = 0;
+    clearScratchArray(entryBandAshersScratch);
   }
 }
 
