@@ -17234,12 +17234,12 @@ function partPocketPinchedSpitters(
     const ar = mRScratch[mIdx]!;
     const ax = mXScratch[mIdx]!;
     const maxDy = (ar + statMaxR) * ASHER_SEPARATION_RATIO * 0.72;
-    const nearWallReach = (ar + statMaxR) * 1.6;
+    const nearWallReach = (ar + statMaxR) * 2.05;
     const nearLeftWall = ax - (roadLeft + ar) < nearWallReach;
     const nearRightWall = roadRight - ar - ax < nearWallReach;
     const nearWallCheck = nearLeftWall || nearRightWall;
     const effectiveMaxDy = nearWallCheck
-      ? (ar + statMaxR) * ASHER_SEPARATION_RATIO * 0.88
+      ? (ar + statMaxR) * ASHER_SEPARATION_RATIO
       : maxDy;
     if (ay + effectiveMaxDy <= statMinY || ay >= statMaxY) {
       continue;
@@ -17289,22 +17289,20 @@ function partPocketPinchedSpitters(
               }
             }
           }
-          if (nearWallCheck && -dy >= uMin * 0.665 && -dy < uMin * 0.88) {
+          if (nearWallCheck && -dy < uMin) {
             const ux = statXScratch[sIdx]!;
             const dx = ax - ux;
-            if (dx * dx + dy * dy < uMin * uMin) {
-              const wallGapThreshold = 0.725 * (ar + statR) - 1e-3;
-              if (nearLeftWall && ux - (roadLeft + ar) < wallGapThreshold) {
-                if (ux > wallHitLX || (ux === wallHitLX && sIdx < wallHitL)) {
-                  wallHitLX = ux;
-                  wallHitL = sIdx;
-                }
+            const wallGapThreshold = uMin - 1e-3;
+            if (nearLeftWall && dx < uMin && ux - (roadLeft + ar) < wallGapThreshold) {
+              if (ux > wallHitLX || (ux === wallHitLX && sIdx < wallHitL)) {
+                wallHitLX = ux;
+                wallHitL = sIdx;
               }
-              if (nearRightWall && roadRight - ar - ux < wallGapThreshold) {
-                if (ux < wallHitRX || (ux === wallHitRX && sIdx < wallHitR)) {
-                  wallHitRX = ux;
-                  wallHitR = sIdx;
-                }
+            }
+            if (nearRightWall && dx > -uMin && roadRight - ar - ux < wallGapThreshold) {
+              if (ux < wallHitRX || (ux === wallHitRX && sIdx < wallHitR)) {
+                wallHitRX = ux;
+                wallHitR = sIdx;
               }
             }
           }
@@ -17406,18 +17404,30 @@ function partPocketPinchedSpitters(
     if (handledLowerPocket || (hitL >= 0 && hitR >= 0)) {
       continue;
     }
-    // R167-7: Near-wall staggered pocket — mover is blocked below by a single wall-side spitter wIdx
-    // (cannot pass between wIdx and that road boundary, across co-planar hit or [0.665..0.88)*uMin
-    // near-wall fallback) AND pinched on its inward flank by an upper-staggered separable spitter
-    // (0 <= dy < uMin * 0.68). Shift the upper-staggered inward spitter away from the wall (-wallDir),
-    // respecting road bounds, Boss parting, and other stationary spitters, so the pocketed mover
-    // cleanly escapes inward and clears wIdx.
+    // R167-7 & R169-2: Near-wall staggered pocket — mover is blocked below by a single wall-side
+    // spitter wIdx (cannot pass between wIdx and that road boundary, synchronized with
+    // precomputeStationaryClusters < uMin - 1e-3 across the full (0, 1.0)*uMin circle-cap band
+    // without letting an interior hitR/hitL shadow a valid wallHitL/wallHitR) AND pinched on its
+    // inward flank by an upper-staggered or lower-staggered separable spitter
+    // (-0.665 * uMin < dy < uMin, matching P's full circular repulsion envelope).
+    // Shift the inward spitter away from the wall (-wallDir), respecting road bounds, Boss parting,
+    // and other stationary spitters, so the pocketed mover cleanly escapes inward and clears wIdx.
     let wallWIdx = -1;
     let wallDir = 0;
-    if (hitR >= 0) {
+    if (
+      hitR >= 0 &&
+      nearRightWall &&
+      roadRight - ar - statXScratch[hitR]! <
+        (ar + statRScratch[hitR]!) * ASHER_SEPARATION_RATIO - 1e-3
+    ) {
       wallWIdx = hitR;
       wallDir = 1;
-    } else if (hitL >= 0) {
+    } else if (
+      hitL >= 0 &&
+      nearLeftWall &&
+      statXScratch[hitL]! - (roadLeft + ar) <
+        (ar + statRScratch[hitL]!) * ASHER_SEPARATION_RATIO - 1e-3
+    ) {
       wallWIdx = hitL;
       wallDir = -1;
     } else if (wallHitR >= 0 && wallHitL < 0) {
@@ -17432,31 +17442,34 @@ function partPocketPinchedSpitters(
     const wallWX = statXScratch[wallWIdx]!;
     const wallWR = statRScratch[wallWIdx]!;
     const sameWallGap = wallDir > 0 ? roadRight - ar - wallWX : wallWX - (roadLeft + ar);
-    if (sameWallGap >= 0.725 * (ar + wallWR) - 1e-3) {
+    if (sameWallGap >= (ar + wallWR) * ASHER_SEPARATION_RATIO - 1e-3) {
       continue;
     }
     const inwardDir = -wallDir;
-    const upperMaxDy = (ar + statMaxR) * ASHER_SEPARATION_RATIO * 0.68;
-    const uBMin = yBandIdx(ay - upperMaxDy - 1e-9);
-    const uBMax = yBandIdx(ay + 1e-9);
+    const preAY = movingPreYScratch[mIdx]!;
+    const minPinchRefY = preAY < ay ? preAY : ay;
+    const upperMaxDy = (ar + statMaxR) * ASHER_SEPARATION_RATIO;
+    const lowerMaxDy = (ar + statMaxR) * ASHER_SEPARATION_RATIO * 0.665;
+    const uBMin = yBandIdx(minPinchRefY - upperMaxDy - 1e-9);
+    const uBMax = yBandIdx(ay + lowerMaxDy + 1e-9);
     let pinchIdx = -1;
     let pinchDistX = Infinity;
     for (let b = uBMin; b <= uBMax; b += 1) {
       let sIdx = statYBandHead[b]!;
       while (sIdx !== -1) {
         if (sIdx !== wallWIdx) {
-          const dy = ay - statYScratch[sIdx]!;
-          if (dy >= 0) {
-            const uMin = (ar + statRScratch[sIdx]!) * ASHER_SEPARATION_RATIO;
-            if (dy < uMin * 0.68) {
-              const inwardDx = (ax - statXScratch[sIdx]!) * wallDir;
-              if (inwardDx >= 0) {
-                const padU = uMin + 1;
-                if (inwardDx * inwardDx + dy * dy <= padU * padU) {
-                  if (inwardDx < pinchDistX || (inwardDx === pinchDistX && sIdx < pinchIdx)) {
-                    pinchDistX = inwardDx;
-                    pinchIdx = sIdx;
-                  }
+          const statY = statYScratch[sIdx]!;
+          const rawDy = ay - statY;
+          const dy = rawDy > 0 && preAY < ay ? Math.max(0, preAY - statY) : rawDy;
+          const uMin = (ar + statRScratch[sIdx]!) * ASHER_SEPARATION_RATIO;
+          if (dy > -uMin * 0.665 && dy < uMin) {
+            const inwardDx = (ax - statXScratch[sIdx]!) * wallDir;
+            if (inwardDx >= 0) {
+              const padU = uMin + 1;
+              if (inwardDx * inwardDx + dy * dy <= padU * padU) {
+                if (inwardDx < pinchDistX || (inwardDx === pinchDistX && sIdx < pinchIdx)) {
+                  pinchDistX = inwardDx;
+                  pinchIdx = sIdx;
                 }
               }
             }
@@ -18041,6 +18054,7 @@ function clampLateralStepAgainstMovers(
 function clampLateralStepAgainstStationary(
   dirX: number,
   stationaryLen: number,
+  skipStatIdx = -1,
 ): void {
   const ax = sepHelperF64Scratch[0]!;
   const ay = sepHelperF64Scratch[1]!;
@@ -18061,7 +18075,7 @@ function clampLateralStepAgainstStationary(
   const minX = posDir ? ax - 1e-3 : ax - stepX - maxReq - 1e-6;
   let maxX = posDir ? ax + stepX + maxReq + 1e-6 : ax + 1e-3;
   const b0 = minX > 0 ? (minX < 1016 ? (minX * 0.125) | 0 : 127) : 0;
-  if (statUniformYR) {
+  if (statUniformYR && skipStatIdx < 0) {
     const udy = statIndexMinY - ay;
     if (udy >= maxReq || udy <= -maxReq) {
       sepHelperF64Scratch[0] = stepX;
@@ -18126,6 +18140,9 @@ function clampLateralStepAgainstStationary(
       if (ux > maxX) {
         break;
       }
+      if (skipStatIdx >= 0 && statSortedByXScratch[k] === skipStatIdx) {
+        continue;
+      }
       const udx = ux - ax;
       if (udx <= -1e-3) {
         continue;
@@ -18162,6 +18179,9 @@ function clampLateralStepAgainstStationary(
         break;
       }
       if (ux > maxX) {
+        continue;
+      }
+      if (skipStatIdx >= 0 && statSortedByXScratch[k] === skipStatIdx) {
         continue;
       }
       const udx = ax - ux;
@@ -18858,7 +18878,19 @@ function runSepPassStationaryClusters(
         sepHelperF64Scratch[4] = maxRadius;
         sepHelperF64Scratch[5] = !seedDirectOverlap ? 0.80 : seedDeepOverlap ? 0.73 : 0.76;
         clampLateralStepAgainstMovers(i, dirX, movingLen);
-        const pushX = sepHelperF64Scratch[0]!;
+        let pushX = sepHelperF64Scratch[0]!;
+        // R169-1: Yield speculative wallBlockedApproach pre-push (!seedDirectOverlap) against
+        // other stationary spitters so a lower wall-side spitter never shoves a mover into an
+        // upper staggered spitter's flank and creates a 0-motion force-balance deadlock.
+        if (!seedDirectOverlap && pushX > 1e-6 && stationaryLen >= 2) {
+          sepHelperF64Scratch[0] = ax;
+          sepHelperF64Scratch[1] = ay;
+          sepHelperF64Scratch[2] = ar;
+          sepHelperF64Scratch[3] = pushX;
+          sepHelperF64Scratch[4] = ASHER_SEPARATION_RATIO;
+          clampLateralStepAgainstStationary(dirX, stationaryLen, sIdx);
+          pushX = sepHelperF64Scratch[0]!;
+        }
         if (pushX > 0) {
           const candX = ax + dirX * pushX;
           ax = candX < minXA ? minXA : candX > maxXA ? maxXA : candX;
