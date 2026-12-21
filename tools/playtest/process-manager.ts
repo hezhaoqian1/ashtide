@@ -1234,6 +1234,7 @@ export async function launchHeadlessChrome(
 
   let child: ChildProcess | null = null;
   let cleanupStdioListeners: (() => void) | null = null;
+  let exited = false;
 
   try {
     const spawnProcess = options.spawnProcess ?? spawn;
@@ -1299,7 +1300,6 @@ export async function launchHeadlessChrome(
     };
 
     let spawnError: Error | null = null;
-    let exited = false;
     let exitCode: number | null = null;
     let exitSignal: string | null = null;
     const exitListeners = new Set<(code: number | null, signal: string | null) => void>();
@@ -1384,7 +1384,12 @@ export async function launchHeadlessChrome(
       stopPromise = (async (): Promise<void> => {
         try {
           exitListeners.clear();
-          killProcessTree(pid);
+          // [R117-4] Mirror ensureViteServer().stop() by guarding killProcessTree with !exited so
+          // already-exited Chrome processes skip synchronous taskkill overhead and PID-reuse risk
+          // while still running waitForPortClosed + profile lock settle before rmSync(profileDir).
+          if (pid !== undefined && !exited) {
+            killProcessTree(pid);
+          }
           await waitForPortClosed(debugPort, 3_000);
           await sleep(200);
           try {
@@ -1410,10 +1415,12 @@ export async function launchHeadlessChrome(
     };
   } catch (startupErr) {
     cleanupStdioListeners?.();
-    try {
-      killProcessTree(child?.pid);
-    } catch {
-      // Best-effort process cleanup
+    if (child?.pid !== undefined && !exited) {
+      try {
+        killProcessTree(child.pid);
+      } catch {
+        // Best-effort process cleanup
+      }
     }
     try {
       rmSync(profileDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
