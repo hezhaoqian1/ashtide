@@ -50,23 +50,20 @@ var TouchManager = new Class({
         dom.start(s, (on, mgr, canvas, win, focus, ok, onWin) => {
             var mkT = (m, f, c) => (e) => {
                 if (f) win.focus();
-                if (ok(e)) { mgr[m](e); if (s.capture && e.cancelable && (!c || e.target === canvas)) e.preventDefault(); }
+                if (ok(e)) { mgr[m](e); if (s.capture && (c === 2 || (e.cancelable && (!c || e.target === canvas)))) e.preventDefault(); }
             };
             var mkW = (m, out) => (e) => { if (ok(e) && (!out || e.target !== canvas)) mgr[m](e); };
-            s.onTouchMove = mkT('onTouchMove');
-            s.onTouchStart = mkT('onTouchStart', focus, 1);
-            s.onTouchStartWindow = mkW('onTouchStart', 1);
-            s.onTouchEnd = mkT('onTouchEnd', 0, 1);
-            s.onTouchEndWindow = mkW('onTouchEnd', 1);
-            s.onTouchCancel = (e) => { if (ok(e)) { mgr.onTouchCancel(e); if (s.capture) e.preventDefault(); } };
-            s.onTouchCancelWindow = mkW('onTouchCancel');
             var np = { passive: false };
             var opt = s.capture ? np : { passive: true };
-            on('touchstart', s.onTouchStart, opt);
-            on('touchmove', s.onTouchMove, opt);
-            on('touchend', s.onTouchEnd, opt);
-            on('touchcancel', s.onTouchCancel, opt);
-            onWin([ 'touchstart', s.onTouchStartWindow, 'touchend', s.onTouchEndWindow, 'touchcancel', s.onTouchCancelWindow ], np);
+            on('touchstart', s.onTouchStart = mkT('onTouchStart', focus, 1), opt);
+            on('touchmove', s.onTouchMove = mkT('onTouchMove'), opt);
+            on('touchend', s.onTouchEnd = mkT('onTouchEnd', 0, 1), opt);
+            on('touchcancel', s.onTouchCancel = mkT('onTouchCancel', 0, 2), opt);
+            onWin([
+                'touchstart', s.onTouchStartWindow = mkW('onTouchStart', 1),
+                'touchend', s.onTouchEndWindow = mkW('onTouchEnd', 1),
+                'touchcancel', s.onTouchCancelWindow = mkW('onTouchCancel')
+            ], np);
         });
     },
 

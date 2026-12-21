@@ -30,7 +30,7 @@ function isLost (gl)
     return !gl || Boolean(gl.isContextLost?.());
 }
 
-function deleteOwned (gl, tex)
+function delTex (gl, tex, quiet)
 {
     try
     {
@@ -39,7 +39,10 @@ function deleteOwned (gl, tex)
             gl.deleteTexture?.(tex);
         }
     }
-    catch (_e) {}
+    catch (err)
+    {
+        if (!quiet) throw err;
+    }
 }
 
 function setProps (s, pixels, w, h, flipY, wrapS, wrapT, minF, magF, fmt)
@@ -92,7 +95,7 @@ var WebGLTextureWrapper = new Class({
 
         if (prev && !s._b)
         {
-            deleteOwned(gl, prev);
+            delTex(gl, prev, 1);
 
             if (s.gl !== gl || isLost(gl))
             {
@@ -115,7 +118,7 @@ var WebGLTextureWrapper = new Class({
 
         if (s.gl !== gl)
         {
-            return deleteOwned(gl, tex);
+            return delTex(gl, tex, 1);
         }
 
         // eslint-disable-next-line camelcase
@@ -131,7 +134,7 @@ var WebGLTextureWrapper = new Class({
             if (s.webGLTexture === tex)
             {
                 s.webGLTexture = null;
-                deleteOwned(gl, tex);
+                delTex(gl, tex, 1);
             }
 
             throw err;
@@ -160,8 +163,9 @@ var WebGLTextureWrapper = new Class({
     {
         var s = this;
         var gl = s.gl;
+        var tex = s.webGLTexture;
 
-        if (!gl || !s.webGLTexture)
+        if (!gl || !tex)
         {
             return;
         }
@@ -174,7 +178,7 @@ var WebGLTextureWrapper = new Class({
 
         try
         {
-            gl.bindTexture(target, s.webGLTexture);
+            gl.bindTexture(target, tex);
 
             gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, s.minFilter);
             gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, s.magFilter);
@@ -272,14 +276,14 @@ var WebGLTextureWrapper = new Class({
 
         var gl = s.gl;
         var tex = s.webGLTexture;
-        var borrowed = Boolean(s._b);
+        var borrowed = s._b;
 
         s._destroyed = true;
         s.pixels = s.webGLTexture = s.gl = null;
 
-        if (tex && !borrowed && !isLost(gl) && (!gl.isTexture || gl.isTexture(tex)))
+        if (tex && !borrowed)
         {
-            gl.deleteTexture?.(tex);
+            delTex(gl, tex);
         }
     }
 

@@ -17,67 +17,51 @@
 var Class = require('phaser/src/utils/Class.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
-var TransformMatrix = new Class({
+function mul (m, s, d, e0, f0)
+{
+    var a0 = m[0];
+    var b0 = m[1];
+    var c0 = m[2];
+    var d0 = m[3];
+    var a1 = s[0];
+    var b1 = s[1];
+    var c1 = s[2];
+    var d1 = s[3];
+    var e1 = s[4];
+    var f1 = s[5];
+
+    d[0] = a1 * a0 + b1 * c0;
+    d[1] = a1 * b0 + b1 * d0;
+    d[2] = c1 * a0 + d1 * c0;
+    d[3] = c1 * b0 + d1 * d0;
+    d[4] = e1 * a0 + f1 * c0 + e0;
+    d[5] = e1 * b0 + f1 * d0 + f0;
+
+    return d;
+}
+
+var def = {
 
     initialize:
 
     function TransformMatrix (a, b, c, d, tx, ty)
     {
-        if (a === undefined) { a = 1; }
-        if (b === undefined) { b = 0; }
-        if (c === undefined) { c = 0; }
-        if (d === undefined) { d = 1; }
-        if (tx === undefined) { tx = 0; }
-        if (ty === undefined) { ty = 0; }
-
-        this.matrix = new Float32Array([ a, b, c, d, tx, ty, 0, 0, 1 ]);
+        this.matrix = new Float32Array([
+            a === undefined ? 1 : a,
+            b ?? 0,
+            c ?? 0,
+            d === undefined ? 1 : d,
+            tx ?? 0,
+            ty ?? 0,
+            0, 0, 1
+        ]);
         this.quad = new Float32Array(8);
-    },
-
-    a: {
-        get () { return this.matrix[0]; },
-        set (value) { this.matrix[0] = value; }
-    },
-
-    b: {
-        get () { return this.matrix[1]; },
-        set (value) { this.matrix[1] = value; }
-    },
-
-    c: {
-        get () { return this.matrix[2]; },
-        set (value) { this.matrix[2] = value; }
-    },
-
-    d: {
-        get () { return this.matrix[3]; },
-        set (value) { this.matrix[3] = value; }
-    },
-
-    e: {
-        get () { return this.matrix[4]; },
-        set (value) { this.matrix[4] = value; }
-    },
-
-    f: {
-        get () { return this.matrix[5]; },
-        set (value) { this.matrix[5] = value; }
-    },
-
-    tx: {
-        get () { return this.matrix[4]; },
-        set (value) { this.matrix[4] = value; }
-    },
-
-    ty: {
-        get () { return this.matrix[5]; },
-        set (value) { this.matrix[5] = value; }
     },
 
     rotation: {
         get ()
         {
-            return Math.acos(this.a / this.scaleX) * ((Math.atan(-this.c / this.a) < 0) ? -1 : 1);
+            return Math.acos(this.a / this.scaleX) * (Math.atan(-this.c / this.a) < 0 ? -1 : 1);
         }
     },
 
@@ -86,25 +70,16 @@ var TransformMatrix = new Class({
     },
 
     scaleX: {
-        get () { return Math.sqrt((this.a * this.a) + (this.b * this.b)); }
+        get () { return Math.sqrt(this.a * this.a + this.b * this.b); }
     },
 
     scaleY: {
-        get () { return Math.sqrt((this.c * this.c) + (this.d * this.d)); }
+        get () { return Math.sqrt(this.c * this.c + this.d * this.d); }
     },
 
     loadIdentity ()
     {
-        var matrix = this.matrix;
-
-        matrix[0] = 1;
-        matrix[1] = 0;
-        matrix[2] = 0;
-        matrix[3] = 1;
-        matrix[4] = 0;
-        matrix[5] = 0;
-
-        return this;
+        return this.setTransform(1, 0, 0, 1, 0, 0);
     },
 
     translate (x, y)
@@ -131,86 +106,28 @@ var TransformMatrix = new Class({
 
     multiply (rhs, out)
     {
-        var matrix = this.matrix;
-        var source = rhs.matrix;
+        var m = this.matrix;
 
-        var localA = matrix[0];
-        var localB = matrix[1];
-        var localC = matrix[2];
-        var localD = matrix[3];
-        var localE = matrix[4];
-        var localF = matrix[5];
-
-        var sourceA = source[0];
-        var sourceB = source[1];
-        var sourceC = source[2];
-        var sourceD = source[3];
-        var sourceE = source[4];
-        var sourceF = source[5];
-
-        var destinationMatrix = (out === undefined) ? matrix : out.matrix;
-
-        destinationMatrix[0] = (sourceA * localA) + (sourceB * localC);
-        destinationMatrix[1] = (sourceA * localB) + (sourceB * localD);
-        destinationMatrix[2] = (sourceC * localA) + (sourceD * localC);
-        destinationMatrix[3] = (sourceC * localB) + (sourceD * localD);
-        destinationMatrix[4] = (sourceE * localA) + (sourceF * localC) + localE;
-        destinationMatrix[5] = (sourceE * localB) + (sourceF * localD) + localF;
-
-        return destinationMatrix;
+        return mul(m, rhs.matrix, out === undefined ? m : out.matrix, m[4], m[5]);
     },
 
     multiplyWithOffset (src, offsetX, offsetY)
     {
-        var matrix = this.matrix;
-        var otherMatrix = src.matrix;
+        var m = this.matrix;
 
-        var a0 = matrix[0];
-        var b0 = matrix[1];
-        var c0 = matrix[2];
-        var d0 = matrix[3];
-        var tx0 = matrix[4];
-        var ty0 = matrix[5];
-
-        var pse = offsetX * a0 + offsetY * c0 + tx0;
-        var psf = offsetX * b0 + offsetY * d0 + ty0;
-
-        var a1 = otherMatrix[0];
-        var b1 = otherMatrix[1];
-        var c1 = otherMatrix[2];
-        var d1 = otherMatrix[3];
-        var tx1 = otherMatrix[4];
-        var ty1 = otherMatrix[5];
-
-        matrix[0] = a1 * a0 + b1 * c0;
-        matrix[1] = a1 * b0 + b1 * d0;
-        matrix[2] = c1 * a0 + d1 * c0;
-        matrix[3] = c1 * b0 + d1 * d0;
-        matrix[4] = tx1 * a0 + ty1 * c0 + pse;
-        matrix[5] = tx1 * b0 + ty1 * d0 + psf;
+        mul(m, src.matrix, m, offsetX * m[0] + offsetY * m[2] + m[4], offsetX * m[1] + offsetY * m[3] + m[5]);
 
         return this;
     },
 
     copyFrom (src)
     {
-        var matrix = this.matrix;
-
-        matrix[0] = src.a;
-        matrix[1] = src.b;
-        matrix[2] = src.c;
-        matrix[3] = src.d;
-        matrix[4] = src.e;
-        matrix[5] = src.f;
-
-        return this;
+        return this.setTransform(src.a, src.b, src.c, src.d, src.e, src.f);
     },
 
     copyToContext (ctx)
     {
-        var matrix = this.matrix;
-
-        ctx.transform(matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5]);
+        ctx.transform(this.a, this.b, this.c, this.d, this.e, this.f);
 
         return ctx;
     },
@@ -239,13 +156,11 @@ var TransformMatrix = new Class({
     applyITRS (x, y, rotation, scaleX, scaleY)
     {
         var matrix = this.matrix;
-
         var radianSin = Math.sin(rotation);
         var radianCos = Math.cos(rotation);
 
         matrix[4] = x;
         matrix[5] = y;
-
         matrix[0] = radianCos * scaleX;
         matrix[1] = radianSin * scaleX;
         matrix[2] = -radianSin * scaleY;
@@ -256,27 +171,22 @@ var TransformMatrix = new Class({
 
     setQuad (x, y, xw, yh, roundPixels, quad)
     {
-        if (roundPixels === undefined) { roundPixels = false; }
         if (quad === undefined) { quad = this.quad; }
 
-        var matrix = this.matrix;
-
-        var a = matrix[0];
-        var b = matrix[1];
-        var c = matrix[2];
-        var d = matrix[3];
-        var e = matrix[4];
-        var f = matrix[5];
+        var m = this.matrix;
+        var a = m[0];
+        var b = m[1];
+        var c = m[2];
+        var d = m[3];
+        var e = m[4];
+        var f = m[5];
 
         var x0 = x * a + y * c + e;
         var y0 = x * b + y * d + f;
-
         var x1 = x * a + yh * c + e;
         var y1 = x * b + yh * d + f;
-
         var x2 = xw * a + yh * c + e;
         var y2 = xw * b + yh * d + f;
-
         var x3 = xw * a + y * c + e;
         var y3 = xw * b + y * d + f;
 
@@ -284,36 +194,27 @@ var TransformMatrix = new Class({
         {
             var rx0 = Math.floor(x0 + 0.5);
             var ry0 = Math.floor(y0 + 0.5);
-
             var dx = rx0 - x0;
             var dy = ry0 - y0;
 
-            quad[0] = rx0;
-            quad[1] = ry0;
-
-            quad[2] = x1 + dx;
-            quad[3] = y1 + dy;
-
-            quad[4] = x2 + dx;
-            quad[5] = y2 + dy;
-
-            quad[6] = x3 + dx;
-            quad[7] = y3 + dy;
+            x0 = rx0;
+            y0 = ry0;
+            x1 += dx;
+            y1 += dy;
+            x2 += dx;
+            y2 += dy;
+            x3 += dx;
+            y3 += dy;
         }
-        else
-        {
-            quad[0] = x0;
-            quad[1] = y0;
 
-            quad[2] = x1;
-            quad[3] = y1;
-
-            quad[4] = x2;
-            quad[5] = y2;
-
-            quad[6] = x3;
-            quad[7] = y3;
-        }
+        quad[0] = x0;
+        quad[1] = y0;
+        quad[2] = x1;
+        quad[3] = y1;
+        quad[4] = x2;
+        quad[5] = y2;
+        quad[6] = x3;
+        quad[7] = y3;
 
         return quad;
     },
@@ -333,7 +234,18 @@ var TransformMatrix = new Class({
         this.matrix = this.quad = null;
     }
 
+};
+
+'a b c d e f tx ty'.split(' ').forEach((k, i) => {
+    var idx = i > 5 ? i - 2 : i;
+
+    def[k] = {
+        get () { return this.matrix[idx]; },
+        set (value) { this.matrix[idx] = value; }
+    };
 });
+
+var TransformMatrix = new Class(def);
 
 slimUnsupported.attachPruned(
     TransformMatrix.prototype,
