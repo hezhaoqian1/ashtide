@@ -14519,5 +14519,263 @@ describe('Headless balance simulator', () => {
         '[Commit 7K] live #14 4x122% empowered shots save 1 full shot on 750-HP carapace (13 total shots vs 14 unempowered)',
       ).toBe(13);
     });
+
+    it('[Commit 7L / #800 Core Slice BC R2] grants #07 coldPierceBonus ONLY to the center pellet on multi-pellet breach_scatter (mawbore) and multi-beam split_projectile (#01+#07)', () => {
+      const mawboreBase = TURRETS.find((t) => t.id === 'mawbore')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const runMawboreCenterPierce = (coldPierceBonus: number) =>
+        simulateRun({
+          data: {
+            turrets: TURRETS.map((t) =>
+              t.id !== mawboreBase.id
+                ? t
+                : {
+                    ...mawboreBase,
+                    stats: {
+                      ...mawboreBase.stats,
+                      damage: 50,
+                      projectileCount: 5,
+                      pierce: 1,
+                      fireRate: 2.0,
+                      spreadDeg: 0,
+                      heatSpreadDeg: 0,
+                      heatPerShot: 0,
+                      coolPerSec: 10,
+                      critChance: 0,
+                      range: 900,
+                      optimalRangeMax: 900,
+                      farRangeDamageMult: 1,
+                    },
+                  },
+            ),
+            cards: UPGRADE_CARDS.map((c) => {
+              if (c.id === 'chassis-cold-bore-chamber') {
+                return {
+                  ...c,
+                  ruleHook: {
+                    ...c.ruleHook,
+                    effects: c.ruleHook.effects.map((e) =>
+                      e.kind === 'cold_bore_burst'
+                        ? { ...e, coldDamageMultiplier: 1.0, coldShieldDamageMultiplier: 1.0, coldPierceBonus }
+                        : e,
+                    ),
+                  },
+                };
+              }
+              if (c.id === 'tide-narrow-choke') {
+                return {
+                  ...c,
+                  draftPolicy: { ...c.draftPolicy, excludedTurrets: [] },
+                  ruleHook: {
+                    ...c.ruleHook,
+                    effects: c.ruleHook.effects.map((e) =>
+                      e.kind === 'corridor_chokepoint_compression'
+                        ? { ...e, spawnWidthMultiplier: 0.01, enemyHpMultiplier: 1.0 }
+                        : e,
+                    ),
+                  },
+                };
+              }
+              return c;
+            }),
+            tunings: [],
+            ashlings: ASHLINGS.map((a) =>
+              a.id === draggerBase.id
+                ? { ...draggerBase, hp: 250, shield: 0, speed: 5, attackRange: 0, contactDamage: 0, knockbackResist: 1 }
+                : a,
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·7L中心弹片冷膛穿心验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [{ ashlingId: draggerBase.id, count: 2, startDelaySec: 0, intervalSec: 0 }],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'mawbore',
+          seed: 42,
+          profile: 'ace',
+          startingCardIds: ['chassis-cold-bore-chamber', 'tide-narrow-choke'],
+          enableDraft: false,
+        });
+
+      const noPierce = runMawboreCenterPierce(0);
+      const centerPierce = runMawboreCenterPierce(1);
+      expect(noPierce.telemetry.pierceBonusHits, '[Commit 7L / BC] coldPierceBonus=0 yields 0 pierce bonus hits').toBe(0);
+      // With 5 pellets x 50 dmg = 250 HP on target #1:
+      // Pre-fix all-pellet pierce grants 5 pierce hits (kills target #2 in 1 shot);
+      // Post-#800 Core Slice BC center-pellet-only grants EXACTLY 1 pierce hit (50 dmg on target #2 -> needs 2 shots)!
+      expect(
+        centerPierce.telemetry.pierceBonusHits,
+        '[Commit 7L / BC] mawbore 5-pellet coldPierceBonus=1 must grant +1 pierce ONLY to center pellet p=2 (1 pierce hit, not 5)',
+      ).toBe(1);
+      expect(
+        centerPierce.telemetry.shotsFired,
+        '[Commit 7L / BC] mawbore center-pellet-only pierce leaves 200 HP on target #2 after shot 1, requiring 2 shots',
+      ).toBe(2);
+
+      // Live UPGRADE_CARDS #07 probe (zero synthetic coldPierceBonus override): 1.49x cold dmg x 50 = 74.5 -> 5 pellets = 372.5 kills 350-HP target #1,
+      // and ONLY center pellet p=2 pierces into target #2 (1 pierce hit, NOT 5)!
+      const live07Mawbore = simulateRun({
+        data: {
+          turrets: TURRETS.map((t) =>
+            t.id !== mawboreBase.id
+              ? t
+              : {
+                  ...mawboreBase,
+                  stats: {
+                    ...mawboreBase.stats,
+                    damage: 50,
+                    projectileCount: 5,
+                    pierce: 1,
+                    fireRate: 2.0,
+                    spreadDeg: 0,
+                    heatSpreadDeg: 0,
+                    heatPerShot: 0,
+                    coolPerSec: 10,
+                    critChance: 0,
+                    range: 900,
+                    optimalRangeMax: 900,
+                    farRangeDamageMult: 1,
+                  },
+                },
+          ),
+          cards: UPGRADE_CARDS.map((c) =>
+            c.id !== 'tide-narrow-choke'
+              ? c
+              : {
+                  ...c,
+                  draftPolicy: { ...c.draftPolicy, excludedTurrets: [] },
+                  ruleHook: {
+                    ...c.ruleHook,
+                    effects: c.ruleHook.effects.map((e) =>
+                      e.kind === 'corridor_chokepoint_compression'
+                        ? { ...e, spawnWidthMultiplier: 0.01, enemyHpMultiplier: 1.0 }
+                        : e,
+                    ),
+                  },
+                },
+          ),
+          tunings: [],
+          ashlings: ASHLINGS.map((a) =>
+            a.id === draggerBase.id
+              ? { ...draggerBase, hp: 350, shield: 0, speed: 5, attackRange: 0, contactDamage: 0, knockbackResist: 1 }
+              : a,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·7L现网07号中心穿心验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: draggerBase.id, count: 2, startDelaySec: 0, intervalSec: 0 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'mawbore',
+        seed: 42,
+        profile: 'ace',
+        startingCardIds: ['chassis-cold-bore-chamber', 'tide-narrow-choke'],
+        enableDraft: false,
+      });
+      expect(
+        live07Mawbore.telemetry.pierceBonusHits,
+        '[Commit 7L / LIVE #07] live UPGRADE_CARDS #07 must grant +1 pierce ONLY to mawbore center pellet (1 pierce hit, not 5)',
+      ).toBe(1);
+
+      // 3. Linear multi-beam split_projectile (#01+#07): 3 zero-spread beams (pierce=3 + #01 pierceDelta=-2 => base 1)
+      // hitting 2 inline 90-HP draggers: Shot 1 kills front (3 * 50 * 0.42 * 1.49 = 93.87 >= 90) and ONLY center beam p=1
+      // pierces into rear (31.29 < 90, pierceBonusHits=1 instead of 3); Shot 2 finishes rear with 0 pierce hits.
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const live0107Linear = simulateRun({
+        data: {
+          turrets: TURRETS.map((t) =>
+            t.id !== 'ridgebreaker'
+              ? t
+              : {
+                  ...ridgeBase,
+                  stats: {
+                    ...ridgeBase.stats,
+                    damage: 50,
+                    pierce: 3,
+                    fireRate: 2.0,
+                    spreadDeg: 0,
+                    heatSpreadDeg: 0,
+                    heatPerShot: 0,
+                    coolPerSec: 10,
+                    critChance: 0,
+                    knockback: 0,
+                    range: 900,
+                  },
+                },
+          ),
+          cards: UPGRADE_CARDS.map((c) => {
+            if (c.id === 'ballistics-trifurcate-prism') {
+              return {
+                ...c,
+                draftPolicy: { ...c.draftPolicy, conflictsWithCardIds: [], exclusiveGroup: undefined },
+                ruleHook: {
+                  ...c.ruleHook,
+                  effects: c.ruleHook.effects.map((e) =>
+                    e.kind === 'split_projectile' ? { ...e, spreadAddDeg: 0.01 } : e,
+                  ),
+                },
+              };
+            }
+            if (c.id === 'tide-narrow-choke') {
+              return {
+                ...c,
+                draftPolicy: { ...c.draftPolicy, excludedTurrets: [], conflictsWithCardIds: [], exclusiveGroup: undefined },
+                ruleHook: {
+                  ...c.ruleHook,
+                  effects: c.ruleHook.effects.map((e) =>
+                    e.kind === 'corridor_chokepoint_compression'
+                      ? { ...e, spawnWidthMultiplier: 0.01, enemyHpMultiplier: 1.0 }
+                      : e,
+                  ),
+                },
+              };
+            }
+            return c;
+          }),
+          tunings: [],
+          ashlings: ASHLINGS.map((a) =>
+            a.id === draggerBase.id
+              ? { ...draggerBase, hp: 90, shield: 0, speed: 5, attackRange: 0, contactDamage: 0, knockbackResist: 1 }
+              : a,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·7L三棱中心光束穿心验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: draggerBase.id, count: 2, startDelaySec: 0, intervalSec: 0 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ridgebreaker',
+        seed: 42,
+        profile: 'ace',
+        startingCardIds: ['ballistics-trifurcate-prism', 'chassis-cold-bore-chamber', 'tide-narrow-choke'],
+        enableDraft: false,
+      });
+      expect(
+        live0107Linear.telemetry.pierceBonusHits,
+        '[Commit 7L / BC #01+#07] 3-beam split_projectile must grant #07 coldPierceBonus ONLY to center beam p=1 (1 pierce hit, not 3)',
+      ).toBe(1);
+      expect(
+        live0107Linear.telemetry.shotsFired,
+        '[Commit 7L / BC #01+#07] rear 90-HP target must survive Shot 1 center-only pierce (31.29 dmg) and die on Shot 2 (2 shots, not 1)',
+      ).toBe(2);
+    });
   });
 });

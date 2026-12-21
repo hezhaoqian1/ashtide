@@ -7519,7 +7519,7 @@ describe('Ashtide game data validation', () => {
       expect(coldEff.coldArmorShredBonus).toBeCloseTo(0.35, 6);
       expect(coldEff.hotThreshold).toBe(48);
       expect(coldEff.hotDamageMultiplier).toBeCloseTo(0.73, 6);
-      expect(coldEff.passiveCoolMultiplier).toBeCloseTo(0.92, 6);
+      expect(coldEff.passiveCoolMultiplier).toBeCloseTo(0.88, 6);
     }
 
     const sniperCard = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')!;
@@ -9387,8 +9387,8 @@ describe('Ashtide game data validation', () => {
       '[R31A-2] #33 must still warn when even 50% crit retention drops single-target EV below 0.90x',
     ).toBe(true);
 
-    // 3. [R31A-3 / R35 / Commit 5U–7K] Live pool (no-meta) warning ceiling scales cleanly across 50->60 promotion (+9 R87/R88/R89 50-card net 95, +15 on 60-card)
-    const warnCeiling5M = allExpansion30.length > 30 ? 159 : 95;
+    // 3. [R31A-3 / R35 / Commit 5U–7L] Live pool (no-meta) warning ceiling scales cleanly across 50->60 promotion (50-card net 101, 60-card 167)
+    const warnCeiling5M = allExpansion30.length > 30 ? 167 : 101;
     expect(fullLive50.warnings.length).toBeLessThanOrEqual(warnCeiling5M);
     const runaway53 = validateGameData({
       ...cloneBundle(),
@@ -9509,10 +9509,10 @@ describe('Ashtide game data validation', () => {
     expect(cbEff.coldArmorShredBonus).toBeCloseTo(0.35, 6);
     expect(cbEff.hotThreshold).toBe(48);
     expect(cbEff.hotDamageMultiplier).toBeCloseTo(0.73, 6);
-    expect(cbEff.passiveCoolMultiplier).toBeCloseTo(0.92, 6);
+    expect(cbEff.passiveCoolMultiplier).toBeCloseTo(0.88, 6);
     expect(cbCard.ruleHook.ruleChangeSummary).toContain('28%');
     expect(cbCard.ruleHook.ruleChangeSummary).toContain('149%');
-    expect(cbCard.ruleHook.ruleChangeSummary).toContain('92%');
+    expect(cbCard.ruleHook.ruleChangeSummary).toContain('88%');
     expect(cbCard.ruleHook.ruleChangeSummary).toContain('48%');
     expect(cbCard.ruleHook.ruleChangeSummary).toContain('73%');
 
@@ -9664,11 +9664,17 @@ describe('Ashtide game data validation', () => {
         !w.includes('cross-card choke-bore+cryo-inversion:') &&
         !w.includes('undisclosed perTargetAttachCooldownSec') &&
         !w.includes('static "基伤" copy') &&
-        !w.includes('cross-card cold-bore+aegis-discharge:') &&
         !w.includes('cross-card cryo-inversion+aegis-discharge:') &&
         !w.includes('cross-card charge+casing-bypass:') &&
         !w.includes('pooled Tier-1 sustain under') &&
         !w.includes('cross-card mutual-fragility+sustain-stack:') &&
+        !w.includes('coldPierceBonus=+1 unshielded multi-target') &&
+        !w.includes('cross-card cold-bore+gearshift-surge:') &&
+        !w.includes('cross-card lock-cool-refund-bypass:') &&
+        !w.includes('cross-card slag-plate+field-repair-empower:') &&
+        !w.includes('ruleChangeSummary omits #07 cold-bore joint 1.65x/+40%') &&
+        !w.includes('ruleChangeSummary omits #22/#26 lock-cool suppression') &&
+        !w.includes('ruleChangeSummary omits shared #02 9.2/s') &&
         !w.includes('core conflict-copy omissions:') &&
         !w.includes('expansion conflict-copy omissions:'),
     );
@@ -9966,8 +9972,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    // [Commit 6W -> 7K] 50-card no-meta ceiling 95, 60-card no-meta ceiling 159
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 159 : 95);
+    // [Commit 6W -> 7L] 50-card no-meta ceiling 101, 60-card no-meta ceiling 167
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 167 : 101);
 
     // 1. [R33-SYS-1a] #26 must honor BOTH `cryoRedlineFireRateMultiplier` and Q10D R2 `coldFireRateMultiplier` (1.10x inside 2.5x cap clears all #26 warnings)
     for (const fieldName of ['cryoRedlineFireRateMultiplier', 'coldFireRateMultiplier'] as const) {
@@ -10226,8 +10232,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    // [Commit 6W -> 7K] 50-card no-meta ceiling 95, 60-card no-meta ceiling 159
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 159 : 95);
+    // [Commit 6W -> 7L] 50-card no-meta ceiling 101, 60-card no-meta ceiling 167
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 167 : 101);
 
     // 1. [R34-SYS-3A] Standalone #22 redline_governor_valve at 0.86 stretches tidereel Tier-1 Redline hover to 69.6s (>38s) -> MUST hard-error
     const slowGov22 = validateGameData({
@@ -15546,9 +15552,9 @@ describe('Ashtide game data validation', () => {
       fixedMeta07.warnings.some(
         (w) =>
           w.includes('card[chassis-cold-bore-chamber][cold_bore_burst]:') &&
-          w.includes('cardVisualMeta.detailSummary'),
+          w.includes('cardVisualMeta.detailSummary omits active coldShieldDamageMultiplier'),
       ),
-      '[R62-1] adding 1.45× shield wording to #07 detailSummary must clear visual-meta mismatch warning',
+      '[R62-1] adding 1.45× shield wording to #07 detailSummary must clear coldShieldDamageMultiplier mismatch warning',
     ).toBe(false);
 
     // 2. [R62-2] #49 aegis_shield_discharge (14+36=50/tide > 36) & #59 weld_drone_bay (un-wiped 24 barrier + 6/6 crit inversion) + #06 tide_rush_wager
@@ -19659,7 +19665,12 @@ describe('Ashtide game data validation', () => {
         `[Commit 7I / AU] invalid #07 coldPierceBonus=${String(badCp)} must hard-error`,
       ).toBe(true);
     }
-    const omitted07Copy = validateGameData(mutate07({ coldPierceBonus: 1 }));
+    const omitted07Copy = validateGameData(
+      mutate07(
+        { coldPierceBonus: 1 },
+        '热量不超过 28% 时开火伤害提升至 149%、对护盾额外造成 1.45x 破盾伤害、额外获得 +35% 破甲；但被动散热速率降至 88%，且热量高于 48% 时跌至 73%。',
+      ),
+    );
     expect(
       omitted07Copy.errors.some((e) => e.includes('chassis-cold-bore-chamber') && e.includes('coldPierceBonus')),
       '[Commit 7I / AU] active #07 coldPierceBonus=1 omitting +1/贯穿 wording in ruleChangeSummary must hard-error',
@@ -19683,13 +19694,13 @@ describe('Ashtide game data validation', () => {
     expect(
       warn852 !== undefined &&
         warn852.includes('ashrain') &&
-        warn852.includes('mawbore') &&
+        !warn852.includes('mawbore') &&
         !warn852.includes('tidereel'),
-      `[Commit 7I->7J / AX R2] active #07 coldPierceBonus=1 at 1.49x must warn on ashrain/mawbore while tidereel outbound-only stays clear (got: ${warn852 ?? 'none'})`,
+      `[Commit 7I->7L / AX+BC R2] active #07 coldPierceBonus=1 at 1.49x/0.88 cool warns on ashrain while center-pellet mawbore & outbound-only tidereel stay clear (got: ${warn852 ?? 'none'})`,
     ).toBe(true);
-    // Live bundle stays dormant (0 R85-1/2 warnings)
+    // R85-1 remains retired; live #07 coldPierceBonus=1 (activated in Commit 7L) monitors ashrain only
     expect(live60Res.warnings.some((w) => w.includes('cross-card cold-bore-pierce+terminal-execution:'))).toBe(false);
-    expect(live60Res.warnings.some((w) => w.includes('coldPierceBonus=+1 unshielded multi-target'))).toBe(false);
+    expect(live60Res.warnings.some((w) => w.includes('coldPierceBonus=+1 unshielded multi-target') && w.includes('ashrain'))).toBe(true);
 
     // 3. [R84-1..5 -> R84-1/2/3 retired in Commit 7J by Core Slice AW R2; R84-4/5 stay live]
     expect(live60Res.warnings.some((w) => w.includes('unscaled spec.fireRate attach cooldown'))).toBe(false);
@@ -20099,10 +20110,10 @@ describe('Ashtide game data validation', () => {
     expect(
       warn852Ax !== undefined &&
         warn852Ax.includes('ashrain') &&
-        warn852Ax.includes('mawbore') &&
+        !warn852Ax.includes('mawbore') &&
         !warn852Ax.includes('dualLeg=+2') &&
         !warn852Ax.includes('tidereel'),
-      `[Commit 7J / AX R2] updated R85-2 tidereel outbound-only formula clears tidereel (1.11x <= 1.15x) while still catching ashrain/mawbore at 1.49x (got: ${warn852Ax ?? 'none'})`,
+      `[Commit 7J->7L / AX+BC R2] updated R85-2 center-pellet + outbound-only formula clears tidereel & mawbore while still catching ashrain at 1.49x (got: ${warn852Ax ?? 'none'})`,
     ).toBe(true);
 
     // 5. [R86-1..3 New Independent Read-Only Audit Guards]
@@ -20112,8 +20123,8 @@ describe('Ashtide game data validation', () => {
         warn861.includes('chassis-cold-bore-chamber') &&
         warn861.includes('survival-thermal-shield-capacitor') &&
         warn861.includes('55%') &&
-        warn861.includes('0.7544x'),
-      `[R86-1] live #07 + #54 must warn on 55% > 48% hot-cliff cancel reset & 0.7544x combined cooling (got: ${warn861 ?? 'none'})`,
+        warn861.includes('0.7216x'),
+      `[R86-1] live #07 + #54 must warn on 55% > 48% hot-cliff cancel reset & 0.7216x combined cooling (got: ${warn861 ?? 'none'})`,
     ).toBe(true);
 
     for (const [src, dst] of [
@@ -20256,12 +20267,11 @@ describe('Ashtide game data validation', () => {
     ).toBe(true);
 
     // 2. [R87-1..5 Independent Read-Only Audit Guards]
-    // R87-1: #48 + #02 uncoordinated kill-vent stacking (#48/#32 vs #22/#26 closed by #787 Core Slice BA@f077a593)
-    const warn871 = live60Res.warnings.find((w) => w.includes('cross-card storm-pylon+kill-vent:'));
+    // R87-1 (#48 + #02) retired in Commit 7L after #799 Core Slice BB R2@0789c805 wired shared killHeatRefundBudget.
     expect(
-      warn871 !== undefined && warn871.includes('tide-storm-pylon-surge') && warn871.includes('chassis-kill-vent'),
-      `[R87-1] live #48 + #02 must warn on uncoordinated kill-vent stacking (got: ${warn871 ?? 'none'})`,
-    ).toBe(true);
+      live60Res.warnings.some((w) => w.includes('cross-card storm-pylon+kill-vent:')),
+      '[R87-1 -> 7L] storm-pylon+kill-vent retired after #799 Core Slice BB R2',
+    ).toBe(false);
 
     // R87-2: #32 + #26 zero-overheat auto-pick combo
     const warn872 = live60Res.warnings.find((w) => w.includes('cross-card choke-bore+cryo-inversion:'));
@@ -20322,15 +20332,11 @@ describe('Ashtide game data validation', () => {
     ).toBe(true);
 
     // 3. [R88-1..4 Independent Read-Only Audit Guards]
-    // R88-1: #07 + #49 unbounded burst bypassing 1.65x / +0.40 / 2.25x Cold-Bore joint caps
-    const warn881 = live60Res.warnings.find((w) => w.includes('cross-card cold-bore+aegis-discharge:'));
+    // R88-1 (#07 + #49) retired in Commit 7L after #800 Core Slice BC R2@c7ee77a2 extended joint caps to #49.
     expect(
-      warn881 !== undefined &&
-        warn881.includes('chassis-cold-bore-chamber') &&
-        warn881.includes('survival-aegis-discharge') &&
-        warn881.includes('1.97x'),
-      `[R88-1] live #07 + #49 must warn on unbounded 1.97x direct / 2.85x shield burst bypass (got: ${warn881 ?? 'none'})`,
-    ).toBe(true);
+      live60Res.warnings.some((w) => w.includes('cross-card cold-bore+aegis-discharge:')),
+      '[R88-1 -> 7L] cold-bore+aegis-discharge retired after #800 Core Slice BC R2',
+    ).toBe(false);
 
     // R88-2: #26 + #49 zero-overheat Cryo-Redline Aegis auto-pick loop
     const warn882 = live60Res.warnings.find((w) => w.includes('cross-card cryo-inversion+aegis-discharge:'));
@@ -20358,15 +20364,11 @@ describe('Ashtide game data validation', () => {
       `[R88-3] live #08 + #31 must warn on 0.84x pierced tax + mawbore 24.38/shot Redline singularity (got: ${warn883Cross ?? 'none'})`,
     ).toBe(true);
 
-    // R88-4: #41 + #06 breachDamageTakenMultiplier bypass + #41 additive breach copy ambiguity
-    const warn884Cross = live60Res.warnings.find((w) => w.includes('cross-card volatile-ashfall+wager-bypass:'));
+    // R88-4: #41 + #06 breachDamageTakenMultiplier bypass retired in Commit 7L after #800 Core Slice BC R2; #41 additive copy warning remains live
     expect(
-      warn884Cross !== undefined &&
-        warn884Cross.includes('tide-volatile-ashfall') &&
-        warn884Cross.includes('tide-blood-surge') &&
-        warn884Cross.includes('1.46x'),
-      `[R88-4] live #41 + #06 must warn on near-blast omitting 1.46x breachDamageMultiplier (got: ${warn884Cross ?? 'none'})`,
-    ).toBe(true);
+      live60Res.warnings.some((w) => w.includes('cross-card volatile-ashfall+wager-bypass:')),
+      '[R88-4 -> 7L] volatile-ashfall+wager-bypass retired after #800 Core Slice BC R2',
+    ).toBe(false);
     expect(
       live60Res.warnings.some(
         (w) => w.includes('tide-volatile-ashfall') && w.includes('additive contactDamage'),
@@ -20615,6 +20617,267 @@ describe('Ashtide game data validation', () => {
     expect(
       live60Res.warnings.filter((w) => (w.startsWith('card[') || w.startsWith('expansionCard[')) && w.includes('slag-carapace')),
       '[Commit 7K] card warnings must not leak ashling ID slag-carapace',
+    ).toEqual([]);
+  });
+
+  it('[Commit 7L / #799 Core Slice BB + #800 Core Slice BC Sync + R90-1..5] retires closed R87-1/R88-1/R88-4 guards, aligns R85-2 center-pellet mawbore math, closes R90-1..5 guards & core copy, and proves non-vacuous clearing', async () => {
+    const cardsExpMod = await import('../src/data/cardsExpansion.ts');
+    const validateMod = await import('../tools/balance/validate.ts');
+    const stagedBundle = validateMod.collectStagedExpansionBundle(cardsExpMod);
+    const baseStaged60 = () => ({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: stagedBundle.cardVisualMeta,
+    });
+
+    const live60Res = validateGameData(baseStaged60());
+    expect(live60Res.ok, `[Commit 7L] live 60-card bundle must pass 0 errors: ${live60Res.errors.join('; ')}`).toBe(true);
+
+    // 1. [#799 Core Slice BB R2 & #800 Core Slice BC R2 Retirements]
+    for (const retired of [
+      'cross-card storm-pylon+kill-vent:',
+      'cross-card cold-bore+aegis-discharge:',
+      'cross-card volatile-ashfall+wager-bypass:',
+    ]) {
+      expect(
+        live60Res.warnings.some((w) => w.includes(retired)),
+        `[Commit 7L / BB+BC] retired warning "${retired}" must no longer fire after #799 BB / #800 BC`,
+      ).toBe(false);
+    }
+
+    // 2. [LIVE #07 Activation / #800 Core Slice BC R2] live chassis-cold-bore-chamber activates center-pellet coldPierceBonus=1
+    //    with sharpened passiveCoolMultiplier=0.88 (1.49*0.88 = 1.3112 in [1.25, 1.38]), clearing R85-2 on 4/5 turrets (ridgebreaker/mawbore/ashlance/tidereel)
+    const live07 = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!;
+    const eff07 = live07.ruleHook.effects[0]!;
+    expect(eff07.kind).toBe('cold_bore_burst');
+    if (eff07.kind === 'cold_bore_burst') {
+      expect(eff07.coldPierceBonus).toBe(1);
+      expect(eff07.coldDamageMultiplier).toBeCloseTo(1.49, 6);
+      expect(eff07.coldShieldDamageMultiplier).toBeCloseTo(1.45, 6);
+      expect(eff07.passiveCoolMultiplier).toBeCloseTo(0.88, 6);
+    }
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('card[chassis-cold-bore-chamber][cold_bore_burst]: cardVisualMeta.detailSummary omits active coldPierceBonus (+1)'),
+      ),
+      '[Commit 7L / LIVE #07] live #07 coldPierceBonus=1 must flag unsynced cardVisualMeta.detailSummary until @tide-cards formats center-pellet pierce',
+    ).toBe(true);
+    const warn852Live = live60Res.warnings.find((w) => w.includes('unshielded multi-target T0/cold-hover DPS crushes')) ?? '';
+    expect(warn852Live.includes('ashrain('), `[Commit 7L / BC] live #07 R85-2 monitors ashrain 3-target line (got: ${warn852Live})`).toBe(true);
+    for (const cleanTurret of ['ridgebreaker(', 'mawbore(', 'ashlance(', 'tidereel(']) {
+      expect(
+        warn852Live.includes(cleanTurret),
+        `[Commit 7L / BC] center-pellet coldPierceBonus=1 @ cool=0.88 must NOT trigger R85-2 crush on ${cleanTurret} (got: ${warn852Live})`,
+      ).toBe(false);
+    }
+
+    // 3. [R90-1..5 Independent Read-Only Audit Guards & Core Copy]
+    // R90-1: #07 + #21 uncapped Cold-Bore x Gearshift cycle + #07+#21+#09 >2.25x triple shield bypass
+    const warn901 = live60Res.warnings.find((w) => w.includes('cross-card cold-bore+gearshift-surge:'));
+    expect(
+      warn901 !== undefined &&
+        warn901.includes('chassis-cold-bore-chamber') &&
+        warn901.includes('chassis-gearshift-surge') &&
+        warn901.includes('ridgebreaker(1.122x') &&
+        warn901.includes('tidereel(1.082x'),
+      `[R90-1] live #07 + #21 must include bonusCritChance (+14%) lift in zero-overheat Cold-Bore x Gearshift ratios (got: ${warn901 ?? 'none'})`,
+    ).toBe(true);
+    // R90-1 non-vacuous bonusCritChance sensitivity: with surgeDamageMultiplier=1.0, bonusCritChance=0.35 still triggers while 0 clears
+    const makeR901CritBundle = (bonusCrit: number) => {
+      const b = baseStaged60();
+      return {
+        ...b,
+        expansionCards: b.expansionCards.map((c) => {
+          if (c.id !== 'chassis-gearshift-surge') return c;
+          return {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: c.ruleHook.effects.map((e) =>
+                e.kind === 'throttle_gearshift_surge'
+                  ? { ...e, surgeDamageMultiplier: 1.0, bonusCritChance: bonusCrit }
+                  : e,
+              ),
+            },
+          } as typeof c;
+        }),
+      };
+    };
+    expect(
+      validateGameData(makeR901CritBundle(0.35)).warnings.some((w) =>
+        w.includes('cross-card cold-bore+gearshift-surge:'),
+      ),
+      '[R90-1] crit-only #21 (surgeDamageMultiplier=1.0, bonusCritChance=0.35) must still trigger R90-1 guard',
+    ).toBe(true);
+    expect(
+      validateGameData(makeR901CritBundle(0)).warnings.some((w) =>
+        w.includes('cross-card cold-bore+gearshift-surge:'),
+      ),
+      '[R90-1] negative control (surgeDamageMultiplier=1.0, bonusCritChance=0) must clear R90-1 guard',
+    ).toBe(false);
+
+    // R90-2: residual #787 BA lock-cool refund bypasses in #02 (+#22/#26) and #23 (+#22)
+    const warn902List = live60Res.warnings.filter((w) => w.includes('cross-card lock-cool-refund-bypass:'));
+    expect(
+      warn902List.some((w) => w.includes('chassis-kill-vent') && w.includes('chassis-cryo-inversion-core')),
+      `[R90-2] live #02 + #26 must warn on applyKillHeatVent bypassing isExpansionCoolingRefundBlocked (got: ${warn902List.join(' | ') || 'none'})`,
+    ).toBe(true);
+    expect(
+      warn902List.some((w) => w.includes('chassis-kill-vent') && w.includes('chassis-redline-governor')),
+      `[R90-2] live #02 + #22 must warn on applyKillHeatVent bypassing Redline cooling lock (got: ${warn902List.join(' | ') || 'none'})`,
+    ).toBe(true);
+    expect(
+      warn902List.some((w) => w.includes('chassis-quench-discharge') && w.includes('chassis-redline-governor')),
+      `[R90-2] live #23 + #22 must warn on quench_discharge_cone bypassing Redline cooling lock (got: ${warn902List.join(' | ') || 'none'})`,
+    ).toBe(true);
+
+    // R90-3: #51 -> #14 dual-regime gate (0% full-HP vs permanent 12x/tide=48-volley behind-shield exploit)
+    expect(
+      live60Res.warnings.some((w) =>
+        w.includes('[survival-slag-plate-converter]: cardVisualMeta.synergyPartnerIds recommends anti-synergy trap survival-recoil-bulwark'),
+      ),
+      '[R90-3] live #51 -> #14 #1 synergyPartnerIds trap must warn when #14 postHoldEmpower is active',
+    ).toBe(true);
+    const warn903Cross = live60Res.warnings.find((w) => w.includes('cross-card slag-plate+field-repair-empower:'));
+    expect(
+      warn903Cross !== undefined &&
+        warn903Cross.includes('survival-slag-plate-converter') &&
+        warn903Cross.includes('survival-recoil-bulwark'),
+      `[R90-3] live #51 + active #14 must warn on binary hp<maxHp dual-regime exploit (got: ${warn903Cross ?? 'none'})`,
+    ).toBe(true);
+
+    // R90-4: #55 -> #28 and #32 -> #31 synergyPartnerIds anti-synergy traps
+    expect(
+      live60Res.warnings.some((w) =>
+        w.includes('[chassis-shoulder-autocannon]: cardVisualMeta.synergyPartnerIds recommends anti-synergy trap ballistics-skewer-rupture'),
+      ),
+      '[R90-4] live #55 -> #28 #1 synergyPartnerIds trap must warn',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some((w) =>
+        w.includes('[chassis-choke-bore-sabot]: cardVisualMeta.synergyPartnerIds recommends anti-synergy trap ballistics-casing-bypass'),
+      ),
+      '[R90-4] live #32 -> #31 synergyPartnerIds trap must warn',
+    ).toBe(true);
+
+    // R90-5: Core copy fixes (#15 lock-cool, #14/#07 joint 165%/+40% cap) + expansion copy-drift monitors (#48/#32/#49)
+    const card15 = UPGRADE_CARDS.find((c) => c.id === 'survival-reactive-counterbarrage')!;
+    const card14 = UPGRADE_CARDS.find((c) => c.id === 'survival-recoil-bulwark')!;
+    const card07 = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!;
+    expect(card15.ruleHook.ruleChangeSummary, '[R90-5] live #15 must disclose #22/#26 lock-cool parity').toContain('锁冷');
+    expect(card14.ruleHook.ruleChangeSummary, '[R90-5] live #14 must disclose joint 165% / +40% cap with #07').toMatch(/165%|1\.65/);
+    expect(card07.ruleHook.ruleChangeSummary, '[R90-5] live #07 must disclose joint 165% / +40% cap').toMatch(/165%|1\.65/);
+    expect(
+      live60Res.warnings.some((w) => w.includes('tide-storm-pylon-surge') && w.includes('shared #02')),
+      '[R90-5] live #48 must warn on undisclosed #02 shared 9.2/s cap & #22/#26 lock-cool copy drift',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some((w) => w.includes('chassis-choke-bore-sabot') && w.includes('lock-cool')),
+      '[R90-5] live #32 must warn on undisclosed #22/#26 lock-cool copy drift',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some((w) => w.includes('survival-aegis-discharge') && w.includes('1.65x')),
+      '[R90-5] live #49 must warn on undisclosed #07 joint 1.65x/+40% cap copy drift',
+    ).toBe(true);
+
+    // 4. Non-vacuous clear proofs for all R90-1..5 guards + warning filter invariants
+    const cleared7L = validateGameData({
+      ...baseStaged60(),
+      cards: UPGRADE_CARDS.map((c) => {
+        if (c.id === 'chassis-kill-vent') {
+          return {
+            ...c,
+            draftPolicy: {
+              ...c.draftPolicy,
+              conflictsWithCardIds: [
+                ...(c.draftPolicy.conflictsWithCardIds ?? []),
+                'chassis-redline-governor',
+                'chassis-cryo-inversion-core',
+              ],
+            },
+          };
+        }
+        return c;
+      }),
+      expansionCards: stagedBundle.expansionCards.map((c) => {
+        if (c.id === 'chassis-gearshift-surge') {
+          return {
+            ...c,
+            draftPolicy: { ...c.draftPolicy, conflictsWithCardIds: [...(c.draftPolicy.conflictsWithCardIds ?? []), 'chassis-cold-bore-chamber'] },
+          } as typeof c;
+        }
+        if (c.id === 'chassis-quench-discharge') {
+          return {
+            ...c,
+            draftPolicy: { ...c.draftPolicy, conflictsWithCardIds: [...(c.draftPolicy.conflictsWithCardIds ?? []), 'chassis-redline-governor'] },
+          } as typeof c;
+        }
+        if (c.id === 'survival-slag-plate-converter') {
+          return {
+            ...c,
+            draftPolicy: { ...c.draftPolicy, conflictsWithCardIds: [...(c.draftPolicy.conflictsWithCardIds ?? []), 'survival-recoil-bulwark'] },
+          } as typeof c;
+        }
+        if (c.id === 'tide-storm-pylon-surge') {
+          return {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              ruleChangeSummary: `${c.ruleHook.ruleChangeSummary}（与杀烬急冷共享 9.2/秒返热上限，红线/逆温红线锁冷窗内不退热）`,
+            },
+          } as typeof c;
+        }
+        if (c.id === 'chassis-choke-bore-sabot') {
+          return {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              ruleChangeSummary: `${c.ruleHook.ruleChangeSummary}（红线/逆温红线锁冷窗内不退热）`,
+            },
+          } as typeof c;
+        }
+        if (c.id === 'survival-aegis-discharge') {
+          return {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              ruleChangeSummary: `${c.ruleHook.ruleChangeSummary}（与冷膛首弹联用合封 165% 伤 / +40% 破甲）`,
+            },
+          } as typeof c;
+        }
+        return c;
+      }),
+      cardVisualMeta: Object.fromEntries(
+        Object.entries(stagedBundle.cardVisualMeta).map(([id, meta]) => [
+          id,
+          { ...meta, synergyPartnerIds: [] },
+        ]),
+      ),
+    });
+    expect(cleared7L.ok, `[Commit 7L] cleared bundle must pass 0 errors: ${cleared7L.errors.join('; ')}`).toBe(true);
+    for (const prefix of [
+      'cross-card cold-bore+gearshift-surge:',
+      'cross-card lock-cool-refund-bypass:',
+      'cross-card slag-plate+field-repair-empower:',
+      'shared #02',
+      'lock-cool',
+      '1.65x/+40%',
+      'cardVisualMeta.synergyPartnerIds recommends anti-synergy trap',
+    ]) {
+      expect(
+        cleared7L.warnings.some((w) => w.includes(prefix)),
+        `[Commit 7L] cleared bundle must silence warning "${prefix}"`,
+      ).toBe(false);
+    }
+    expect(
+      live60Res.warnings.filter((w) => !w.startsWith('cross-card ') && w.includes('EHP')),
+      '[Commit 7L] zero non-cross-card warnings may contain uppercase EHP substring',
+    ).toEqual([]);
+    expect(
+      live60Res.warnings.filter((w) => (w.startsWith('card[') || w.startsWith('expansionCard[')) && w.includes('slag-carapace')),
+      '[Commit 7L] card warnings must not leak ashling ID slag-carapace',
     ).toEqual([]);
   });
 });
