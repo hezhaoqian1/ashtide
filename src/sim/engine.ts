@@ -15,6 +15,7 @@ import {
   checkMortarSlagMineDetonationExpansion,
   checkProjectilePylonRelayExpansion,
   checkProjectileSlagMineDetonationExpansion,
+  clampExpansionHeatRefund,
   commitGuardrailBounce,
   computeCombinedCardFireRateMultExpansion,
   computeEffectiveMissingTenPctForAdrenaline,
@@ -52,7 +53,7 @@ import {
   hasActiveNegativeStatusExpansion,
   hasSlagContagionFiredForAsherExpansion,
   isBulkheadInvulnerableExpansion,
-  isExpansionCoolingRefundBlocked,
+  isRedlineGovernorCoolingLocked,
   isShieldBreakSuppressedExpansion,
   notifyExpansionSideKill,
   onAsherKilledExpansion,
@@ -73,6 +74,7 @@ import {
   flushTwinBeamPendingVolleyIfReadyExpansion,
   recordTwinBeamFilamentHitExpansion,
   releaseAsherEmberCharges,
+  resolveCryoInversionHeatFloor,
   resolveThermalShieldOverheatBuyoutExpansion,
   shouldTriggerOverheatExpansion,
   stepAsherScorchBurnsExpansion,
@@ -121,6 +123,7 @@ import {
   MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
   MIN_AIM_ANGLE,
   MIN_BOSS_ENTRANCE_SPEED,
+  MIN_COLD_BORE_GEARSHIFT_HEAT_MULT,
   MIN_MOVING_ASHER_SPEED,
   MIN_OVERHEAT_COOL_RATE,
   MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
@@ -798,6 +801,7 @@ let pendingKillVentRemainderScratch = 0;
 let pendingHeatRefundRemainderScratch = 0;
 let pendingUntriggeredHeatRefundScratch = 0;
 let pendingUntriggeredSalvoCooldownTicksScratch = 0;
+let pendingIncomingHeatInAsherStep = 0;
 let pendingScorchWakeDeathHeat = 0;
 let pendingScorchWakeKillIndices = new Int32Array(16);
 let pendingScorchWakeKillHeats = new Float64Array(16);
@@ -2322,14 +2326,23 @@ function consumeAegisPlateBlock(state: SimState, aegisTicks: number): void {
   if (turret.overheated) {
     return;
   }
-  if (isExpansionCoolingRefundBlocked(state, refund)) {
-    return;
-  }
   const curHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
   if (curHeat <= 0) {
     return;
   }
-  turret.heat = Math.max(0, curHeat - refund);
+  const redlinePreHeat =
+    deferKillVentInAsherStep && pendingIncomingHeatInAsherStep > 0
+      ? curHeat + pendingIncomingHeatInAsherStep
+      : undefined;
+  const allowedRefund = clampExpansionHeatRefund(state, refund, curHeat, redlinePreHeat);
+  if (allowedRefund <= 0) {
+    return;
+  }
+  const cryoFloor = resolveCryoInversionHeatFloor(state);
+  turret.heat =
+    cryoFloor > 0
+      ? Math.max(cryoFloor, curHeat - allowedRefund)
+      : Math.max(0, curHeat - allowedRefund);
   syncTurretThrottleDerived(turret, state);
 }
 
@@ -2771,6 +2784,10 @@ function applyKillHeatVent(
       state.cardMods.coldBoreColdThreshold,
       maxHeat,
     );
+    const redlinePreHeat =
+      deferKillVentInAsherStep && pendingIncomingHeatInAsherStep > 0
+        ? currentHeat + pendingIncomingHeatInAsherStep
+        : undefined;
     if (coldFloorHeat > 0) {
       // [R91-1] Under #07 cold_bore_burst, #02 kill_heat_vent cannot refund inside/below the
       // cold-bore band (preserving killHeatRefundBudget and queuing no deferred remainder)
@@ -2779,26 +2796,48 @@ function applyKillHeatVent(
         return;
       }
       const maxVentable = Math.max(0, currentHeat - coldFloorHeat);
-      const vented = Math.min(maxVentable, cappedRefund);
-      if (vented > 0 && isExpansionCoolingRefundBlocked(state, vented)) {
+      const vented = clampExpansionHeatRefund(
+        state,
+        Math.min(maxVentable, cappedRefund),
+        currentHeat,
+        redlinePreHeat,
+      );
+      if (vented <= 0) {
         return;
       }
-      turret.heat = Math.max(coldFloorHeat, currentHeat - vented);
-      if (maxPerSec > 0 && vented > 0) {
-        budget = Math.max(0, budget - vented);
+      const cryoFloor = resolveCryoInversionHeatFloor(state);
+      const minFloor = Math.max(coldFloorHeat, cryoFloor);
+      const nextHeat = Math.max(minFloor, currentHeat - vented);
+      const actualVented = Math.max(0, currentHeat - nextHeat);
+      turret.heat = nextHeat;
+      if (maxPerSec > 0 && actualVented > 0) {
+        budget = Math.max(0, budget - actualVented);
         state.cardMods.killHeatRefundBudget = budget;
       }
       syncTurretThrottleDerived(turret, state);
       return;
     }
-    if (cappedRefund > 0 && isExpansionCoolingRefundBlocked(state, cappedRefund)) {
+    if (cappedRefund > 0 && isRedlineGovernorCoolingLocked(state, redlinePreHeat)) {
       return;
     }
-    const vented = Math.min(currentHeat, cappedRefund);
-    turret.heat = Math.max(0, currentHeat - vented);
-    if (maxPerSec > 0 && vented > 0) {
-      budget = Math.max(0, budget - vented);
-      state.cardMods.killHeatRefundBudget = budget;
+    const cryoFloor = resolveCryoInversionHeatFloor(state);
+    const allowedRefund =
+      cappedRefund > 0
+        ? clampExpansionHeatRefund(state, cappedRefund, currentHeat, redlinePreHeat)
+        : 0;
+    const nextHeat =
+      cryoFloor > 0
+        ? currentHeat <= cryoFloor
+          ? currentHeat
+          : Math.max(cryoFloor, currentHeat - allowedRefund)
+        : Math.max(0, currentHeat - Math.min(currentHeat, allowedRefund));
+    const vented = Math.max(0, currentHeat - nextHeat);
+    if (vented > 0) {
+      turret.heat = nextHeat;
+      if (maxPerSec > 0) {
+        budget = Math.max(0, budget - vented);
+        state.cardMods.killHeatRefundBudget = budget;
+      }
     }
     if (deferKillVentInAsherStep && !fromOverheatBlast && cappedRefund > vented) {
       pendingKillVentRemainderScratch += cappedRefund - vented;
@@ -2967,10 +3006,13 @@ function applyMutualFragilityKillHeatRefund(
       1_000_000,
     );
     if (maxHeat > 0) {
-      const checkHeat =
+      let checkHeat =
         preKillHeat !== undefined && Number.isFinite(preKillHeat)
           ? Math.max(curHeat, preKillHeat)
           : curHeat;
+      if (deferKillVentInAsherStep && pendingIncomingHeatInAsherStep > 0) {
+        checkHeat = Math.max(checkHeat, curHeat + pendingIncomingHeatInAsherStep);
+      }
       const heatRatio = clamp(checkHeat / maxHeat, 0, 1);
       const redlineMinRatio = clamp(
         sanitizeFinite(turret.redlineMinRatio, REDLINE_MIN_RATIO, 0, 1),
@@ -5201,7 +5243,9 @@ function applyDamageToAsher(
       origIsRicochetShot === true,
       origVolleyId ?? 0,
       origCritMultApplied,
-      turretHeatBeforeKill,
+      deferKillVentInAsherStep && pendingIncomingHeatInAsherStep > 0
+        ? turretHeatBeforeKill + pendingIncomingHeatInAsherStep
+        : turretHeatBeforeKill,
     );
 
     const shrapnelDepth = Math.max(
@@ -8271,6 +8315,32 @@ function fireTurretVolley(
     10,
   );
   const gearshiftSurgeActiveOnShot = rawGearshiftSurgeDmgMult > 1 + 1e-6;
+  // [R93-2] Inside #07 cold-bore window, clamp #21 Gearshift Surge's bonus crit to 0 and
+  // raise its surge heat multiplier floor to >= 0.85 so #07+#21 cannot bypass joint caps or
+  // sustain indefinite zero-overheat cold hovering over optimal Redline.
+  if (coldBoreActiveOnShot) {
+    const rawGearshiftHeatMult = sanitizeFinite(
+      expansionShotModsScratch.gearshiftSurgeHeatMult ?? 1,
+      1,
+      0.05,
+      10,
+    );
+    if (rawGearshiftHeatMult < MIN_COLD_BORE_GEARSHIFT_HEAT_MULT) {
+      expansionShotModsScratch.heatMult *=
+        MIN_COLD_BORE_GEARSHIFT_HEAT_MULT / rawGearshiftHeatMult;
+    }
+    const rawGearshiftBonusCrit = clamp(
+      sanitizeFinite(expansionShotModsScratch.gearshiftSurgeBonusCrit ?? 0, 0, 0, 1),
+      0,
+      1,
+    );
+    if (rawGearshiftBonusCrit > 0) {
+      expansionShotModsScratch.bonusCritChance = Math.max(
+        0,
+        expansionShotModsScratch.bonusCritChance - rawGearshiftBonusCrit,
+      );
+    }
+  }
   const rawChargeReleaseDamageMult = getChargeReleaseDamageMult(state);
   const chargeReleaseDamageMult =
     Number.isFinite(rawChargeReleaseDamageMult) && rawChargeReleaseDamageMult > 1
@@ -23179,8 +23249,9 @@ function consumeDeferredHeatRefundsInAsherStep(state: SimState, rawHeatAdd: numb
   }
   const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
   if (pendingHeatRefundRemainderScratch > 0) {
-    const used = Math.min(netHeat, pendingHeatRefundRemainderScratch);
-    if (!isExpansionCoolingRefundBlocked(state, used, curHeat + netHeat)) {
+    const requested = Math.min(netHeat, pendingHeatRefundRemainderScratch);
+    const used = clampExpansionHeatRefund(state, requested, curHeat + netHeat);
+    if (used > 0) {
       netHeat = Math.max(0, netHeat - used);
       pendingHeatRefundRemainderScratch = Math.max(0, pendingHeatRefundRemainderScratch - used);
     }
@@ -23192,11 +23263,15 @@ function consumeDeferredHeatRefundsInAsherStep(state: SimState, rawHeatAdd: numb
     );
     const cdTicksToArm = pendingUntriggeredSalvoCooldownTicksScratch;
     const available = pendingUntriggeredHeatRefundScratch;
-    pendingUntriggeredHeatRefundScratch = 0;
-    pendingUntriggeredSalvoCooldownTicksScratch = 0;
-    if (cdTicksToArm <= 0 || curSalvoCdTicks <= 0) {
-      const used = Math.min(netHeat, available);
-      if (!isExpansionCoolingRefundBlocked(state, used, curHeat + netHeat)) {
+    if (cdTicksToArm > 0 && curSalvoCdTicks > 0) {
+      pendingUntriggeredHeatRefundScratch = 0;
+      pendingUntriggeredSalvoCooldownTicksScratch = 0;
+    } else {
+      const requested = Math.min(netHeat, available);
+      const used = clampExpansionHeatRefund(state, requested, curHeat + netHeat);
+      if (used > 0) {
+        pendingUntriggeredHeatRefundScratch = 0;
+        pendingUntriggeredSalvoCooldownTicksScratch = 0;
         netHeat = Math.max(0, netHeat - used);
         const leftover = Math.max(0, available - used);
         if (leftover > 0) {
@@ -23234,16 +23309,17 @@ function consumeDeferredHeatRefundsInAsherStep(state: SimState, rawHeatAdd: numb
         coldFloorHeat > 0
           ? Math.max(0, curHeat + netHeat - coldFloorHeat)
           : Number.POSITIVE_INFINITY;
-      const deferredKillVent = Math.min(
+      const requestedKillVent = Math.min(
         netHeat,
         pendingKillVentRemainderScratch,
         availableBudget,
         maxDeferredForColdFloor,
       );
-      if (
-        deferredKillVent > 0 &&
-        !isExpansionCoolingRefundBlocked(state, deferredKillVent, curHeat + netHeat)
-      ) {
+      const deferredKillVent =
+        requestedKillVent > 0
+          ? clampExpansionHeatRefund(state, requestedKillVent, curHeat + netHeat)
+          : 0;
+      if (deferredKillVent > 0) {
         netHeat = Math.max(0, netHeat - deferredKillVent);
         pendingKillVentRemainderScratch = Math.max(
           0,
@@ -23267,6 +23343,7 @@ function beginDeferredKillVentPhase(): void {
   pendingHeatRefundRemainderScratch = 0;
   pendingUntriggeredHeatRefundScratch = 0;
   pendingUntriggeredSalvoCooldownTicksScratch = 0;
+  pendingIncomingHeatInAsherStep = 0;
 }
 
 function finishDeferredKillVentPhase(state: SimState, events: SimEvent[]): void {
@@ -23279,6 +23356,7 @@ function finishDeferredKillVentPhase(state: SimState, events: SimEvent[]): void 
   pendingHeatRefundRemainderScratch = 0;
   pendingUntriggeredHeatRefundScratch = 0;
   pendingUntriggeredSalvoCooldownTicksScratch = 0;
+  pendingIncomingHeatInAsherStep = 0;
 }
 
 function applyTurretHeatFlare(
@@ -23623,19 +23701,28 @@ function triggerHitCounterSalvoBody(
   let unspentHeatRefund = 0;
   let didRefundHeat = false;
 
-  if (
-    wasNotOverheated &&
-    heatRefund > 0 &&
-    !isExpansionCoolingRefundBlocked(state, heatRefund)
-  ) {
+  if (wasNotOverheated && heatRefund > 0) {
     const curHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
-    const nextHeat = Math.max(0, curHeat - heatRefund);
-    const appliedRefund = curHeat - nextHeat;
-    unspentHeatRefund = Math.max(0, heatRefund - appliedRefund);
-    if (appliedRefund > 0) {
-      turret.heat = nextHeat;
-      syncTurretThrottleDerived(turret, state);
-      didRefundHeat = true;
+    const redlinePreHeat =
+      deferKillVentInAsherStep && pendingIncomingHeatInAsherStep > 0
+        ? curHeat + pendingIncomingHeatInAsherStep
+        : undefined;
+    if (!isRedlineGovernorCoolingLocked(state, redlinePreHeat)) {
+      const allowedRefund = clampExpansionHeatRefund(state, heatRefund, curHeat, redlinePreHeat);
+      const cryoFloor = resolveCryoInversionHeatFloor(state);
+      const nextHeat =
+        cryoFloor > 0
+          ? curHeat <= cryoFloor
+            ? curHeat
+            : Math.max(cryoFloor, curHeat - allowedRefund)
+          : Math.max(0, curHeat - allowedRefund);
+      const appliedRefund = Math.max(0, curHeat - nextHeat);
+      unspentHeatRefund = Math.max(0, heatRefund - appliedRefund);
+      if (appliedRefund > 0) {
+        turret.heat = nextHeat;
+        syncTurretThrottleDerived(turret, state);
+        didRefundHeat = true;
+      }
     }
   }
 
@@ -24455,6 +24542,7 @@ function stepAshersAndBreaches(
   pendingHeatRefundRemainderScratch = 0;
   pendingUntriggeredHeatRefundScratch = 0;
   pendingUntriggeredSalvoCooldownTicksScratch = 0;
+  pendingIncomingHeatInAsherStep = 0;
   pendingHeatHitCount = 0;
   try {
     if (hasLiveTidebringerInStep(state)) {
@@ -24585,6 +24673,7 @@ function stepAshersAndBreaches(
                 }
                 const evLenBeforeAttack = events.length;
                 anyDeadInAsherStep = true;
+                pendingIncomingHeatInAsherStep = pendingHeatOnHit + heatOnHit;
                 const attackResult = resolveEnemyAttackOnTurret(
                   state,
                   asher,
@@ -24594,6 +24683,8 @@ function stepAshersAndBreaches(
                   'spit',
                   cardPoolOverride,
                 );
+                pendingIncomingHeatInAsherStep =
+                  pendingHeatOnHit + (!attackResult.blockedByAegis && state.hp > 0 ? heatOnHit : 0);
                 let refreshedEarlier = false;
                 for (let eIdx = evLenBeforeAttack; eIdx < events.length; eIdx += 1) {
                   const ev = events[eIdx]!;
@@ -24761,6 +24852,7 @@ function stepAshersAndBreaches(
             const hadBarrierBeforeBreach =
               sanitizeFinite(state.cardMods.ventBarrierHp, 0, 0, 1_000_000_000) > 0;
             anyDeadInAsherStep = true;
+            pendingIncomingHeatInAsherStep = pendingHeatOnHit + heatOnHit;
             const attackResult = resolveEnemyAttackOnTurret(
               state,
               asher,
@@ -24775,6 +24867,8 @@ function stepAshersAndBreaches(
             const attackCountedBreach = attackResult.countedBreach;
             const attackEmittedHitEvent = attackResult.emittedHitEvent;
             const attackUnspentHeatRefund = attackResult.unspentHeatRefund;
+            pendingIncomingHeatInAsherStep =
+              pendingHeatOnHit + (!attackBlockedByAegis && state.hp > 0 ? heatOnHit : 0);
             if (
               !attackBlockedByInvuln &&
               !isBulkheadInvulnerableExpansion(state) &&
@@ -24989,6 +25083,7 @@ function stepAshersAndBreaches(
         pendingHeatRefundRemainderScratch = 0;
         pendingUntriggeredHeatRefundScratch = 0;
         pendingUntriggeredSalvoCooldownTicksScratch = 0;
+        pendingIncomingHeatInAsherStep = 0;
         if (hasPendingBossArrivalIds()) {
           if (state.hp > 0 && state.phase === 'combat') {
             for (let i = 0; i < ashers.length; i += 1) {
@@ -25026,6 +25121,7 @@ function stepAshersAndBreaches(
     pendingHeatRefundRemainderScratch = 0;
     pendingUntriggeredHeatRefundScratch = 0;
     pendingUntriggeredSalvoCooldownTicksScratch = 0;
+    pendingIncomingHeatInAsherStep = 0;
     clearScratchArray(pendingHeatHitEventsScratch);
     pendingHeatHitCount = 0;
     enemyAttackResultScratch.emittedHitEvent = null;
@@ -25761,6 +25857,7 @@ export function stepSim(
     pendingHeatRefundRemainderScratch = 0;
     pendingUntriggeredHeatRefundScratch = 0;
     pendingUntriggeredSalvoCooldownTicksScratch = 0;
+    pendingIncomingHeatInAsherStep = 0;
     pendingScorchWakeDeathHeat = 0;
     pendingScorchWakeKillCount = 0;
     flushingScorchWakeNearDeathHeat = false;

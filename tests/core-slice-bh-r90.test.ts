@@ -626,7 +626,7 @@ describe('Core Slice BH — R90-1 [P1]: Include #21 Gearshift Surge inside #07 C
     fireSingleVolleyAndDrain(sEven, TURRET_X, roadDistToY(240), 2);
     expect(5_000 - tEven.shield).toBeCloseTo(100 * evenDmg * expectedPairShield, 3);
 
-    // 6. #21 surge heat discount (dynamic surgeHeatMultiplier) remains intact alongside capped #07+#21 damage
+    // 6. [R93-2] #21 surge heat discount inside #07 cold-bore window obeys >= 0.85x heat floor (still < 1.0x)
     const sHeat = setupShot(
       90125,
       'ashlance',
@@ -638,7 +638,7 @@ describe('Core Slice BH — R90-1 [P1]: Include #21 Gearshift Surge inside #07 C
     stepSim(sHeat, { aimX: TURRET_X, aimY: tHeat.y, holdFire: true, throttleTier: 2 });
     const tier2Heat = 10 * getThrottleTierSpec(2).heatPerShotMult;
     expect(sHeat.turret.heat).toBeCloseTo(
-      tier2Heat * GEARSHIFT_21_EFF.surgeHeatMultiplier,
+      tier2Heat * Math.max(GEARSHIFT_21_EFF.surgeHeatMultiplier, 0.85),
       4,
     );
     expect(sHeat.turret.heat).toBeLessThan(tier2Heat);
@@ -738,20 +738,24 @@ describe('Core Slice BH — R90-2 [P1]: Close 3 remaining isExpansionCoolingRefu
     expect(belowHeat - s22Below.turret.heat).toBeCloseTo(vent02, 4);
     expect(s22Below.cardMods.killHeatRefundBudget).toBeCloseTo(maxPerSec02 - vent02, 4);
 
-    // 3. #26 + #02 inside/below Cryo Redline AND boundary-crossing into <= cryoFloor: ZERO heat vented & ZERO budget consumed!
-    for (const h of [
-      maxHeat * (cryoMinRatio * 0.5),
-      maxHeat * cryoMidRatio,
-      cryoFloor,
-      cryoFloor + vent02 * 0.5,
-      cryoFloor + vent02,
-    ]) {
+    // 3. #26 + #02 inside/below Cryo Redline: ZERO heat vented & ZERO budget consumed;
+    //    above Cryo Redline within (35%, 40.8%]: [R93-4] smoothly clamps to > cryoFloor & deducts only actual vented!
+    for (const h of [maxHeat * (cryoMinRatio * 0.5), maxHeat * cryoMidRatio, cryoFloor]) {
       const s = runKill('chassis-cryo-inversion-core', h, maxPerSec02);
       expect(s.turret.heat, `#26+#02 must not vent at heat=${h}`).toBeCloseTo(h, 4);
       expect(
         s.cardMods.killHeatRefundBudget,
         `#26+#02 must NOT consume killHeatRefundBudget when blocked at heat=${h}`,
       ).toBeCloseTo(maxPerSec02, 4);
+    }
+    for (const h of [cryoFloor + vent02 * 0.5, cryoFloor + vent02]) {
+      const s = runKill('chassis-cryo-inversion-core', h, maxPerSec02);
+      expect(s.turret.heat, `#26+#02 smooth clamp stays strictly above cryoFloor at heat=${h}`).toBeGreaterThan(
+        cryoFloor,
+      );
+      expect(s.turret.heat).toBeLessThan(cryoFloor + 0.01);
+      const actualVented = h - s.turret.heat;
+      expect(s.cardMods.killHeatRefundBudget).toBeCloseTo(maxPerSec02 - actualVented, 3);
     }
 
     // 4. #26 + #02 safely in hot zone (post-vent > cryoFloor): vents exact vent02 & deducts budget!
@@ -1059,24 +1063,18 @@ describe('Core Slice BH — R90-2 [P1]: Close 3 remaining isExpansionCoolingRefu
       return { s, target, cone };
     };
 
-    // 1. #22 + #23 inside Redline (75% & 85%): ZERO heat vented, ventedHeat=0, cone deals baseDamage only, CD/recovery/slow intact!
+    // 1. [R93-1] #22 + #23 inside Redline (75% & 85%): skip #23 completely (0 cone, 0 CD, 0 recovery, #16 ventBarrierArmed intact)!
     for (const h of [75, 85]) {
       const r = runQuench('redline', h);
-      expect(r.cone, `#22+#23 cone must still fire at heat=${h}`).toBeDefined();
-      expect(r.cone!.ventedHeat).toBe(0);
+      expect(r.cone, `#22+#23 must skip triggering inside Redline (heat=${h})`).toBeUndefined();
       expect(r.s.turret.heat, `#22+#23 must NOT reduce heat inside Redline (heat=${h})`).toBeCloseTo(
         h,
         4,
       );
-      expect(500 - r.target.hp).toBeCloseTo(QUENCH_23_EFF.baseDamage, 3);
-      expect(r.target.quenchSlowTicksLeft).toBe(Math.round(QUENCH_23_EFF.slowDurationSec * TICK_RATE));
-      expect(r.s.expansionMods!.quenchCooldownTicks).toBe(
-        Math.round(QUENCH_23_EFF.cooldownSec * TICK_RATE),
-      );
-      expect(r.s.expansionMods!.quenchRecoveryTicks).toBe(
-        Math.round(QUENCH_23_EFF.recoveryDurationSec * TICK_RATE),
-      );
-      expect(r.s.cardMods.ventBarrierArmed).toBe(false);
+      expect(r.target.hp).toBe(500);
+      expect(r.s.expansionMods!.quenchCooldownTicks).toBe(0);
+      expect(r.s.expansionMods!.quenchRecoveryTicks).toBe(0);
+      expect(r.s.cardMods.ventBarrierArmed).toBe(true);
     }
 
     // 2. #22 + #23 below Redline (65% >= 60% minHeatRatio, < 70% redlineMinRatio): vents full rawVentedHeat!
@@ -1093,12 +1091,18 @@ describe('Core Slice BH — R90-2 [P1]: Close 3 remaining isExpansionCoolingRefu
       3,
     );
 
-    // 3. #26 (forced) + #23 crossing into Cryo Redline (heat=42, minHeatRatio=0.40 -> 42 - 10 = 32 <= 35): blocked!
+    // 3. [R93-1 & R93-4] #26 (forced) + #23: inside Cryo skips completely, while 42% smoothly clamps above 35%!
+    const rCryoInside = runQuench('cryo-forced', 30, 0.2);
+    expect(rCryoInside.cone).toBeUndefined();
+    expect(rCryoInside.s.turret.heat).toBeCloseTo(30, 4);
+    expect(rCryoInside.s.expansionMods!.quenchCooldownTicks).toBe(0);
+    expect(rCryoInside.s.cardMods.ventBarrierArmed).toBe(true);
+
     const rCryoCross = runQuench('cryo-forced', 42, 0.4);
     expect(rCryoCross.cone).toBeDefined();
-    expect(rCryoCross.cone!.ventedHeat).toBe(0);
-    expect(rCryoCross.s.turret.heat).toBeCloseTo(42, 4);
-    expect(500 - rCryoCross.target.hp).toBeCloseTo(QUENCH_23_EFF.baseDamage, 3);
+    expect(rCryoCross.s.turret.heat).toBeGreaterThan(cryoMaxRatio * 100);
+    expect(rCryoCross.s.turret.heat).toBeLessThan(cryoMaxRatio * 100 + 0.01);
+    expect(rCryoCross.cone!.ventedHeat).toBeCloseTo(42 - rCryoCross.s.turret.heat, 3);
 
     // 4. #26 (forced) + #23 hot zone (heat=65 -> 65 - 14.4 = 50.6 > 35): allowed!
     const rCryoHot = runQuench('cryo-forced', 65);

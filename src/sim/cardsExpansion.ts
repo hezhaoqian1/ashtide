@@ -516,6 +516,8 @@ export interface ExpansionShotMods {
   shieldEmpowerDamageMult?: number;
   shieldEmpowerArmorShredBonus?: number;
   gearshiftSurgeDamageMult?: number;
+  gearshiftSurgeHeatMult?: number;
+  gearshiftSurgeBonusCrit?: number;
   isAegisForgeShot: boolean;
   wallBouncesLeft: number;
   suppressRedlineDamageBonus: boolean;
@@ -539,6 +541,8 @@ export const expansionShotModsScratch: ExpansionShotMods = {
   shieldEmpowerDamageMult: 1,
   shieldEmpowerArmorShredBonus: 0,
   gearshiftSurgeDamageMult: 1,
+  gearshiftSurgeHeatMult: 1,
+  gearshiftSurgeBonusCrit: 0,
   isAegisForgeShot: false,
   wallBouncesLeft: 0,
   suppressRedlineDamageBonus: false,
@@ -3592,6 +3596,22 @@ export function onThrottleChangeExpansion(
     const minHeatRatio = clamp(sanitizeFinite(em.quenchMinHeatRatio, QUENCH_CFG.minHeatRatio, 0, 1), 0, 1);
 
     if (heatRatio >= minHeatRatio - 1e-9) {
+      const maxVent = sanitizeFinite(em.quenchMaxVentHeat, QUENCH_CFG.maxVentHeat, 0, 1_000_000);
+      const minVent = clamp(sanitizeFinite(em.quenchMinVentHeat, QUENCH_CFG.minVentHeat, 0, maxVent), 0, maxVent);
+      const rawVentedHeat = round4(
+        Math.min(
+          curHeat,
+          Math.min(maxVent, Math.max(minVent, Math.max(0, curHeat - maxHeat * 0.45) * 0.72)),
+        ),
+      );
+      const ventedHeat =
+        rawVentedHeat > 0 ? clampExpansionHeatRefund(state, rawVentedHeat) : 0;
+      // [R93-1] When #22 Redline Governor or #26 Cryo Inversion locks cooling to 0,
+      // skip triggering #23 completely so it never consumes 4.8s CD, applies 0.7s recovery tax,
+      // disarms #16 ventBarrierArmed, or fires a zero-vent weak cone.
+      if (rawVentedHeat > 0 && ventedHeat <= 0) {
+        return gearshiftTriggered;
+      }
       const defaultQuenchCd = Math.max(1, Math.round(QUENCH_CFG.cooldownSec * TICK_RATE));
       const defaultQuenchRec = Math.max(1, Math.round(QUENCH_CFG.recoveryDurationSec * TICK_RATE));
       em.quenchCooldownTicks = Math.max(
@@ -3618,20 +3638,12 @@ export function onThrottleChangeExpansion(
       );
       // Disarm #16 passive vent barrier so instant quench dump cannot complete passive +62 shield loop
       state.cardMods.ventBarrierArmed = false;
-      const maxVent = sanitizeFinite(em.quenchMaxVentHeat, QUENCH_CFG.maxVentHeat, 0, 1_000_000);
-      const minVent = clamp(sanitizeFinite(em.quenchMinVentHeat, QUENCH_CFG.minVentHeat, 0, maxVent), 0, maxVent);
-      const rawVentedHeat = round4(
-        Math.min(
-          curHeat,
-          Math.min(maxVent, Math.max(minVent, Math.max(0, curHeat - maxHeat * 0.45) * 0.72)),
-        ),
-      );
-      const ventedHeat =
-        rawVentedHeat > 0 && isExpansionCoolingRefundBlocked(state, rawVentedHeat)
-          ? 0
-          : rawVentedHeat;
       if (ventedHeat > 0) {
-        turret.heat = Math.max(0, round4(curHeat - ventedHeat));
+        const cryoFloor = resolveCryoInversionHeatFloor(state);
+        turret.heat =
+          cryoFloor > 0
+            ? Math.max(cryoFloor, round4(curHeat - ventedHeat))
+            : Math.max(0, round4(curHeat - ventedHeat));
       }
 
       const rangePx =
@@ -3882,6 +3894,82 @@ export function isCryoInversionCoolingBlocked(
 }
 
 /**
+ * Computes the exclusive heat floor strictly above #26 Cryo Inversion's low-heat Redline
+ * (`redlineMaxRatio`, default 35%), preserved across `round4` so cooling refunds from above
+ * smoothly clamp just outside Cryo Redline instead of dropping to 0 or crossing into it.
+ * Returns `0` when #26 is inactive.
+ */
+export function resolveCryoInversionHeatFloor(state: SimState): number {
+  const em = state.expansionMods;
+  if (em === undefined || em.hasCryoInversion !== true) {
+    return 0;
+  }
+  const turret = state.turret;
+  const maxHeat = sanitizeFinite(
+    turret.spec.maxHeat,
+    DEFAULT_TURRET_SPEC.maxHeat,
+    0,
+    1_000_000,
+  );
+  if (!(maxHeat > 0)) {
+    return 0;
+  }
+  const cryoMinRatio = clamp(sanitizeFinite(turret.redlineMinRatio, 0.1, 0, 1), 0, 1);
+  const cryoMaxRatio = clamp(
+    sanitizeFinite(turret.redlineMaxRatio, 0.35, cryoMinRatio, 1),
+    cryoMinRatio,
+    1,
+  );
+  const rawFloor = maxHeat * cryoMaxRatio;
+  if (!(rawFloor > 0)) {
+    return 0;
+  }
+  const eps = Math.max(1e-4, maxHeat * 2e-6);
+  const floorHeat = rawFloor + eps;
+  return floorHeat > maxHeat ? maxHeat : floorHeat;
+}
+
+/**
+ * Computes the allowed heat refund after enforcing both #22 Redline Governor cooling lock
+ * (checked against `Math.max(curHeat, effectiveHeat, redlinePreHeat)`) and #26 Cryo Inversion
+ * smooth floor clamping against `effectiveHeat` (so same-tick deferred flares with
+ * `effectiveHeat = curHeat + netHeat` are evaluated at actual post-flare heat rather than
+ * discarding `netHeat`, and `(35%, 41%]` smoothly clamps to `35% + eps` instead of returning 0).
+ */
+export function clampExpansionHeatRefund(
+  state: SimState,
+  refundAmount: number,
+  effectiveHeat?: number,
+  redlinePreHeat?: number,
+): number {
+  const safeRefund = sanitizeFinite(refundAmount, 0, 0, 1_000_000);
+  if (!(safeRefund > 0)) {
+    return 0;
+  }
+  const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
+  const baseHeat =
+    effectiveHeat !== undefined && Number.isFinite(effectiveHeat)
+      ? Math.max(0, effectiveHeat)
+      : curHeat;
+  const lockCheckHeat =
+    redlinePreHeat !== undefined && Number.isFinite(redlinePreHeat)
+      ? Math.max(baseHeat, redlinePreHeat)
+      : baseHeat;
+  if (isRedlineGovernorCoolingLocked(state, lockCheckHeat)) {
+    return 0;
+  }
+  const cryoFloor = resolveCryoInversionHeatFloor(state);
+  if (cryoFloor > 0) {
+    if (baseHeat <= cryoFloor) {
+      return 0;
+    }
+    const maxVentable = Math.max(0, baseHeat - cryoFloor);
+    return Math.min(safeRefund, maxVentable);
+  }
+  return safeRefund;
+}
+
+/**
  * Unified expansion cooling-refund guard covering both #22 Redline Governor cooling lock
  * and #26 Cryo Inversion Redline cooling block/floor.
  */
@@ -4110,6 +4198,8 @@ export function computeExpansionShotMods(
   out.shieldEmpowerDamageMult = 1;
   out.shieldEmpowerArmorShredBonus = 0;
   out.gearshiftSurgeDamageMult = 1;
+  out.gearshiftSurgeHeatMult = 1;
+  out.gearshiftSurgeBonusCrit = 0;
   out.isAegisForgeShot = false;
   out.wallBouncesLeft = 0;
   out.suppressRedlineDamageBonus = false;
@@ -4168,12 +4258,16 @@ export function computeExpansionShotMods(
       (spanTicks > 0 || shotsUsed < minShots);
 
     if (surgeApplies) {
-      out.heatMult *= sanitizeFinite(em.gearshiftSurgeHeatMult, 0.65, 0.05, 10);
+      const gearshiftHeatMult = sanitizeFinite(em.gearshiftSurgeHeatMult, 0.65, 0.05, 10);
+      out.heatMult *= gearshiftHeatMult;
+      out.gearshiftSurgeHeatMult = gearshiftHeatMult;
       if (em.gearshiftSurgeOriginTier !== 4) {
         const gearshiftDmgMult = sanitizeFinite(em.gearshiftSurgeDamageMult, 1.12, 0.1, 10);
         out.gearshiftSurgeDamageMult = gearshiftDmgMult;
         out.directDamageMult *= gearshiftDmgMult;
-        out.bonusCritChance += sanitizeFinite(em.gearshiftBonusCritChance, 0.14, 0, 1);
+        const gearshiftCrit = sanitizeFinite(em.gearshiftBonusCritChance, 0.14, 0, 1);
+        out.gearshiftSurgeBonusCrit = gearshiftCrit;
+        out.bonusCritChance += gearshiftCrit;
       }
       const nextUsed = shotsUsed + 1;
       em.gearshiftSurgeShotsUsed = nextUsed;
@@ -7054,15 +7148,17 @@ export function onMainHitAsherExpansion(
               ? 0
               : Math.min(rawRefund, Math.max(0, curHeat - coldFloorHeat))
             : rawRefund;
-        if (
-          refund > 0 &&
-          curHeat > 0 &&
-          !isExpansionCoolingRefundBlocked(state, refund, preHitHeat)
-        ) {
+        const allowedRefund =
+          refund > 0 && curHeat > 0
+            ? clampExpansionHeatRefund(state, refund, curHeat, preHitHeat)
+            : 0;
+        if (allowedRefund > 0) {
+          const cryoFloor = resolveCryoInversionHeatFloor(state);
+          const minFloor = Math.max(coldFloorHeat, cryoFloor);
           state.turret.heat =
-            coldFloorHeat > 0
-              ? Math.max(coldFloorHeat, round4(curHeat - refund))
-              : Math.max(0, round4(curHeat - refund));
+            minFloor > 0
+              ? Math.max(minFloor, round4(curHeat - allowedRefund))
+              : Math.max(0, round4(curHeat - allowedRefund));
           const rMin = clamp(sanitizeFinite(state.turret.redlineMinRatio, 0.7, 0, 1), 0, 1);
           const rMax = clamp(sanitizeFinite(state.turret.redlineMaxRatio, 0.9, rMin, 1), rMin, 1);
           const suppressRedline =
@@ -12085,15 +12181,21 @@ function handleStormPylonSurgeOnKill(
         ? Math.min(heatVent, availKillBudget)
         : 0
       : heatVent;
-    if (
-      effectiveHeatVent > 1e-9 &&
-      !isExpansionCoolingRefundBlocked(state, effectiveHeatVent, preKillHeat)
-    ) {
-      const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
-      if (curHeat > 0) {
-        const vented = Math.min(curHeat, effectiveHeatVent);
-        state.turret.heat = Math.max(0, round4(curHeat - vented));
-        if (sharesKillHeatBudget && maxKillRefundPerSec > 0 && vented > 0) {
+    const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
+    const allowedHeatVent =
+      effectiveHeatVent > 1e-9 && curHeat > 0
+        ? clampExpansionHeatRefund(state, effectiveHeatVent, curHeat, preKillHeat)
+        : 0;
+    if (allowedHeatVent > 1e-9) {
+      const cryoFloor = resolveCryoInversionHeatFloor(state);
+      const nextHeat =
+        cryoFloor > 0
+          ? Math.max(cryoFloor, round4(curHeat - allowedHeatVent))
+          : Math.max(0, round4(curHeat - allowedHeatVent));
+      const vented = Math.max(0, curHeat - nextHeat);
+      if (vented > 0) {
+        state.turret.heat = nextHeat;
+        if (sharesKillHeatBudget && maxKillRefundPerSec > 0) {
           state.cardMods.killHeatRefundBudget = Math.max(0, availKillBudget - vented);
         }
         const maxHeat = sanitizeFinite(
