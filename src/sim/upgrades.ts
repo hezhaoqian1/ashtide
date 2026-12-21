@@ -43,12 +43,14 @@ import {
 import {
   DEFAULT_MAX_HP,
   DEFAULT_TURRET_SPEC,
+  MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS,
   MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX,
 } from './constants.ts';
 import { nextFloat } from './rng.ts';
 import type {
   CardModifiers,
   SimState,
+  SplitterHarvestOptionalEffectFields,
   UpgradeCategory,
   UpgradeChoiceView,
 } from './types.ts';
@@ -2330,6 +2332,10 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
           : {}),
         heatPerShot: nextHeatPerShot,
       };
+      if (dmgMult > 1) {
+        const prevChargeDmgMult = sanitizeFinite(cm.chargeReleaseDamageMult ?? 1, 1, 1, 100);
+        cm.chargeReleaseDamageMult = round4(prevChargeDmgMult * dmgMult);
+      }
       break;
     }
 
@@ -2660,6 +2666,57 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
         Math.trunc(sanitizeFinite(cm.offspringMaxStacksPerTide, 0, 0, 1_000)),
         Math.trunc(sanitizeFinite(effect.maxStacksPerTide, 0, 0, 1_000)),
       );
+      const optSplitterEffect = effect as typeof effect & SplitterHarvestOptionalEffectFields;
+      if (optSplitterEffect.offspringKillCritPrimeCooldownSec !== undefined) {
+        const nextPrimeCdSec = sanitizeFinite(
+          optSplitterEffect.offspringKillCritPrimeCooldownSec,
+          0,
+          0,
+          60,
+        );
+        if (nextPrimeCdSec > 0) {
+          const prevPrimeCdSec = sanitizeFinite(
+            cm.offspringKillCritPrimeCooldownSec ?? 0,
+            0,
+            0,
+            60,
+          );
+          cm.offspringKillCritPrimeCooldownSec = round4(
+            prevPrimeCdSec > 0 ? Math.min(prevPrimeCdSec, nextPrimeCdSec) : nextPrimeCdSec,
+          );
+        }
+      }
+      if (optSplitterEffect.critArmorShredBonusAtMaxStacks !== undefined) {
+        const nextMaxStackShred = clamp(
+          sanitizeFinite(
+            optSplitterEffect.critArmorShredBonusAtMaxStacks,
+            0,
+            0,
+            MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS,
+          ),
+          0,
+          MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS,
+        );
+        if (nextMaxStackShred > 0) {
+          const prevMaxStackShred = clamp(
+            sanitizeFinite(
+              cm.offspringMaxStacksCritArmorShredBonus ?? 0,
+              0,
+              0,
+              MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS,
+            ),
+            0,
+            MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS,
+          );
+          cm.offspringMaxStacksCritArmorShredBonus = round4(
+            clamp(
+              prevMaxStackShred + nextMaxStackShred,
+              0,
+              MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS,
+            ),
+          );
+        }
+      }
       break;
     }
 
