@@ -407,6 +407,7 @@ import {
   drawTurretBarrelProfile,
   drawTurretFieldRepairEmpowerCue,
   drawTurretMuzzleFlash,
+  drawTurretOffspringCritPrimeCue,
   fillClippedTriangle,
   getTurretFeelProfile,
   getTurretMuzzleTipAxial,
@@ -54435,6 +54436,17 @@ export class AshtideScene extends Phaser.Scene {
         reducedMotion,
         WORLD_PROJECTILE_CLIP_BOUNDS,
         turretFi,
+      );
+      drawTurretOffspringCritPrimeCue(
+        g,
+        turret.x,
+        turret.y,
+        this.sim.cardMods,
+        safeTurretTimeMs,
+        reducedMotion,
+        WORLD_PROJECTILE_CLIP_BOUNDS,
+        turretFi,
+        this.sim.expansionMods,
       );
     }
 
