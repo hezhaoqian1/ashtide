@@ -1677,9 +1677,10 @@ export class PhaserDamageNumberRenderer {
         if (!candidate || candidate.boundItemId === null) {
           continue;
         }
-        const age = Number.isFinite(candidate.lastAgeMs)
-          ? candidate.lastAgeMs
-          : Number.NEGATIVE_INFINITY;
+        const age =
+          Number.isFinite(candidate.lastAgeMs) && candidate.lastAgeMs >= 0
+            ? candidate.lastAgeMs
+            : Number.POSITIVE_INFINITY;
         if (candidate.pendingTier === 1) {
           if (armoredVictimIdx === -1 || age > armoredVictimAge) {
             armoredVictimIdx = i;
