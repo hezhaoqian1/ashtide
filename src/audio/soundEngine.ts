@@ -5791,6 +5791,30 @@ export class ProceduralSoundEngine {
     putTone(s, 1, T_SINE, 720 + scaleNorm * 140, 1440 + scaleNorm * 320, 0.175 * durScale, 0.003, 0.115 * gainScale, pitch, 0.012);
     // Filtered capacitive release hiss (white noise bandpass 2400Hz -> 4200Hz)
     putNoise(s, 0, N_WHITE, 0.18 * durScale, 0.004, 0.095 * gainScale, F_BP, 2400, 4200, 2.1, pitch, 0.006);
+
+    const surgeSpent = Math.trunc(clampedSpent);
+    if (surgeSpent >= 25) {
+      const surgeNorm = (surgeSpent - 25) / 5;
+      // Staggered (+22ms) crystalline capacitive harmonic chime for full-barrier discharge (25..30)
+      putFilteredTone(
+        s,
+        2,
+        T_TRI,
+        1680 + surgeNorm * 360,
+        2280 + surgeNorm * 460,
+        (0.125 + surgeNorm * 0.025) * durScale,
+        0.002,
+        (0.044 + surgeNorm * 0.016) * gainScale,
+        F_BP,
+        2040 + surgeNorm * 420,
+        2820 + surgeNorm * 520,
+        4.8 + surgeNorm * 1.0,
+        pitch,
+        0.022,
+      );
+      return this.renderVoice(s.t[3], s.n[1], slot);
+    }
+
     return this.renderVoice(s.t[2], s.n[1], slot);
   }
 
