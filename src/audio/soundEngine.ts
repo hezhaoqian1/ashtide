@@ -5791,6 +5791,30 @@ export class ProceduralSoundEngine {
     putTone(s, 1, T_SINE, 720 + scaleNorm * 140, 1440 + scaleNorm * 320, 0.175 * durScale, 0.003, 0.115 * gainScale, pitch, 0.012);
     // Filtered capacitive release hiss (white noise bandpass 2400Hz -> 4200Hz)
     putNoise(s, 0, N_WHITE, 0.18 * durScale, 0.004, 0.095 * gainScale, F_BP, 2400, 4200, 2.1, pitch, 0.006);
+
+    const surgeSpent = Math.trunc(clampedSpent);
+    if (surgeSpent >= 25) {
+      const surgeNorm = (surgeSpent - 25) / 5;
+      // Staggered (+22ms) crystalline capacitive harmonic chime for full-barrier discharge (25..30)
+      putFilteredTone(
+        s,
+        2,
+        T_TRI,
+        1680 + surgeNorm * 360,
+        2280 + surgeNorm * 460,
+        (0.125 + surgeNorm * 0.025) * durScale,
+        0.002,
+        (0.044 + surgeNorm * 0.016) * gainScale,
+        F_BP,
+        2040 + surgeNorm * 420,
+        2820 + surgeNorm * 520,
+        4.8 + surgeNorm * 1.0,
+        pitch,
+        0.022,
+      );
+      return this.renderVoice(s.t[3], s.n[1], slot);
+    }
+
     return this.renderVoice(s.t[2], s.n[1], slot);
   }
 
@@ -6202,6 +6226,29 @@ export class ProceduralSoundEngine {
     // Pitch-stepped electric crackle tail (+28ms white bandpass)
     putNoise(s, 1, N_WHITE, 0.078 + hopNorm * 0.042, 0.001, (0.095 + hopNorm * 0.04) * gainScale, F_BP, 3600 * stepScale, 1950 * stepScale, 3.8, pitch, 0.028);
 
+    const clusterHops = Math.trunc(clampedHops);
+    if (clusterHops >= 4) {
+      const clusterNorm = (clusterHops - 4) / 2;
+      // Staggered (+26ms) high-voltage Tesla crystalline harmonic chime for multi-hop chains (4..6)
+      putFilteredTone(
+        s,
+        2,
+        T_TRI,
+        2420 + clusterNorm * 420,
+        1740 + clusterNorm * 300,
+        0.088 + clusterNorm * 0.024,
+        0.001,
+        (0.062 + clusterNorm * 0.024) * gainScale,
+        F_BP,
+        2780 + clusterNorm * 480,
+        1920 + clusterNorm * 340,
+        5.0 + clusterNorm * 0.9,
+        pitch,
+        0.026,
+      );
+      return this.renderVoice(s.t[3], s.n[2], slot);
+    }
+
     return this.renderVoice(s.t[2], s.n[2], slot);
   }
 
@@ -6445,6 +6492,29 @@ export class ProceduralSoundEngine {
     putNoise(s, 0, N_WHITE, 0.175 * durScale, 0.004, 0.14 * gainScale, F_BP, 4600 + targetNorm * 700, 1850 + depthNorm * 450, 3.4, pitch, 0.004);
     // Bubbling molten-slag boil wash (+12ms pink bandpass)
     putNoise(s, 1, N_PINK, 0.195 * durScale, 0.006, 0.125 * gainScale, F_BP, 1180 + targetNorm * 240, 360, 2.6, pitch, 0.012);
+
+    const clusterTargets = Math.trunc(clampedTargets);
+    if (clusterTargets >= 4) {
+      const clusterNorm = (clusterTargets - 4) / 2;
+      // Staggered (+30ms) molten-slag crystalline harmonic overtone for multi-target outbreaks (4..6+)
+      putFilteredTone(
+        s,
+        3,
+        T_TRI,
+        (1840 + clusterNorm * 320) * chainPitchMult,
+        (1260 + clusterNorm * 220) * chainPitchMult,
+        (0.132 + clusterNorm * 0.022) * durScale,
+        0.002,
+        (0.058 + clusterNorm * 0.024 + depthNorm * 0.01) * gainScale,
+        F_BP,
+        (2180 + clusterNorm * 360) * chainPitchMult,
+        (1440 + clusterNorm * 240) * chainPitchMult,
+        4.6 + clusterNorm * 0.8 + depthNorm * 0.4,
+        pitch,
+        0.03,
+      );
+      return this.renderVoice(s.t[4], s.n[2], slot);
+    }
 
     return this.renderVoice(s.t[3], s.n[2], slot);
   }

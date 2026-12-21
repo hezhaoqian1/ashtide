@@ -23323,28 +23323,43 @@ describe('R232 cross-commit quality regressions (plugins, pipeline/shader/frame 
       throw new Error(`Unexpected ScenePlugin require: ${id}`);
     }) as new (scene: unknown) => Record<string, unknown>;
 
-    // Case A: InputPlugin.start() child START listener throws -> must unwind all 4 listeners & reset _started = false so retry works
+    // Case A: InputPlugin.start() child START listener throws -> must unwind all 4 listeners,
+    // unwind already-started real child KeyboardPlugin (R251-1 P1), & reset _started = false so retry works
     {
       const sEv = new RealEE();
+      const gEv = new RealEE();
       const mEv = new RealEE();
-      const mgr = { events: mEv, enabled: true, game: { config: {} }, pointers: [], mouse: null, resetCursor: () => undefined };
-      const scene = { sys: { events: sEv, settings: { key: 'sA', input: {} }, game: { input: mgr, events: new RealEE(), config: {} }, cameras: {}, displayList: {}, canInput: () => true } };
+      const kbMgr = { addCapture: () => undefined, removeCapture: () => undefined };
+      const mgr = { events: mEv, enabled: true, game: { config: {} }, pointers: [], mouse: null, keyboard: kbMgr, resetCursor: () => undefined };
+      const scene = { sys: { events: sEv, settings: { key: 'sA', input: {} }, game: { input: mgr, events: gEv, config: {} }, cameras: {}, displayList: {}, canInput: () => true } };
       const ip = new SlimInputPlugin(scene);
+      const kb = new SlimKeyboardPlugin(ip);
       (ip.pluginEvents as InstanceType<typeof RealEE>).once('start', () => {
         throw new Error('child-start-boom');
       });
       expect(() => (ip.start as () => void)()).toThrow('child-start-boom');
       expect(ip._started).toBe(false);
+      expect(kb._started).toBe(false);
       expect(sEv.listenerCount('preupdate')).toBe(0);
       expect(sEv.listenerCount('shutdown')).toBe(0);
+      expect(sEv.listenerCount('pause')).toBe(0);
+      expect(sEv.listenerCount('sleep')).toBe(0);
       expect(mEv.listenerCount('gameout')).toBe(0);
       expect(mEv.listenerCount('gameover')).toBe(0);
+      expect(mEv.listenerCount('process')).toBe(0);
+      expect(gEv.listenerCount('blur')).toBe(0);
+      expect((ip.pluginEvents as InstanceType<typeof RealEE>).listenerCount('shutdown')).toBe(0);
 
-      // Retry after transient child failure succeeds cleanly
+      // Retry after transient child failure succeeds cleanly for both InputPlugin and KeyboardPlugin
       (ip.start as () => void)();
       expect(ip._started).toBe(true);
+      expect(kb._started).toBe(true);
       expect(sEv.listenerCount('preupdate')).toBe(1);
+      expect(mEv.listenerCount('process')).toBe(1);
       (ip.destroy as () => void)();
+      expect(kb._destroyed).toBe(true);
+      expect(mEv.listenerCount('process')).toBe(0);
+      expect(gEv.listenerCount('blur')).toBe(0);
     }
 
     // Case B: InputPlugin.start() & boot() re-entrant destroy() inside listener registration -> 0 leaked listeners & _started/_booted stay false
@@ -23555,6 +23570,16 @@ describe('R232 cross-commit quality regressions (plugins, pipeline/shader/frame 
       return /^function\s*\(\)\s*\{\s*(?:return\s+)?(?:slimUnsupported\.)?unsupported\(/.test(s);
     };
 
+    const getProtoDescriptor = (obj: object | null, prop: string): PropertyDescriptor | undefined => {
+      let cur: object | null = obj;
+      while (cur && cur !== Object.prototype) {
+        const d = Object.getOwnPropertyDescriptor(cur, prop);
+        if (d) return d;
+        cur = Object.getPrototypeOf(cur);
+      }
+      return undefined;
+    };
+
     const mismatches: string[] = [];
     for (const [subpath, slimRel] of pairs) {
       const stockPath = resolve(PROJECT_ROOT, 'node_modules/phaser/src', subpath);
@@ -23574,7 +23599,7 @@ describe('R232 cross-commit quality regressions (plugins, pipeline/shader/frame 
         if (stock.prototype && slim.prototype) {
           for (const k of Object.getOwnPropertyNames(slim.prototype)) {
             if (k === 'constructor') continue;
-            const sd = Object.getOwnPropertyDescriptor(stock.prototype, k);
+            const sd = getProtoDescriptor(stock.prototype, k);
             const ld = Object.getOwnPropertyDescriptor(slim.prototype, k);
             checkFn(`prototype.${k}`, sd?.value, ld?.value);
           }
@@ -23647,6 +23672,178 @@ describe('R232 cross-commit quality regressions (plugins, pipeline/shader/frame 
     ran.length = 0;
     SlimPM.prototype.postBatch.call(fakeMgr, target);
     expect(ran).toEqual(['post0']);
+  });
+
+  it('[R251-2 & R251-3 P1] real SlimPipelineManager & SlimWebGLPipeline guard mid-restore destroy, post-destroy restoreContext/rebind, and re-entrant destroy() during flush()', () => {
+    const RealClass = loadCjs(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/Class.js'), () => {
+      throw new Error('Unexpected Class require');
+    });
+    const RealEE = loadCjs(resolve(PROJECT_ROOT, 'node_modules/eventemitter3/index.js'), () => {
+      throw new Error('Unexpected EE require');
+    }) as new () => {
+      on(ev: string, fn: (...a: unknown[]) => void, ctx?: unknown): unknown;
+      once(ev: string, fn: (...a: unknown[]) => void, ctx?: unknown): unknown;
+      off(ev: string, fn?: (...a: unknown[]) => void, ctx?: unknown): unknown;
+      emit(ev: string, ...a: unknown[]): boolean;
+      removeAllListeners(): unknown;
+    };
+    const SlimMap = loadCjs(resolve(PROJECT_ROOT, 'tools/release/phaser-slim-map.cjs'), () => {
+      throw new Error('Unexpected Map require');
+    });
+    const SlimPM = loadCjs(resolve(PROJECT_ROOT, 'tools/release/phaser-slim-pipeline-manager.cjs'), (id) => {
+      if (id === 'phaser/src/utils/Class.js') return RealClass;
+      if (id === 'phaser/src/renderer/webgl/pipelines/const.js') return { MULTI_PIPELINE: 'MultiPipeline', MOBILE_PIPELINE: 'MobilePipeline' };
+      if (id === './phaser-slim-map.cjs') return SlimMap;
+      if (id === 'phaser/src/device/index.js') return { os: { desktop: true } };
+      if (id === 'phaser/src/renderer/webgl/pipelines/MultiPipeline.js') return function MockMulti() {};
+      if (id === 'phaser/src/renderer/webgl/pipelines/MobilePipeline.js') return function MockMobile() {};
+      if (id === 'phaser/src/utils/array/Remove.js') return () => null;
+      throw new Error(`Unexpected PipelineManager require: ${id}`);
+    }) as new (renderer: unknown) => Record<string, unknown>;
+
+    const SlimWGP = loadCjs(resolve(PROJECT_ROOT, 'tools/release/phaser-slim-webgl-pipeline.cjs'), (id) => {
+      if (id === 'phaser/src/utils/Class.js') return RealClass;
+      if (id === 'phaser/src/events/EventEmitter.js') return RealEE;
+      if (id === 'phaser/src/renderer/webgl/pipelines/events/index.js') return {
+        BOOT: 'pipelineboot', BIND: 'pipelinebind', REBIND: 'pipelinerebind',
+        RESIZE: 'pipelineresize', BEFORE_FLUSH: 'pipelinebeforeflush',
+        AFTER_FLUSH: 'pipelineafterflush', DESTROY: 'pipelinedestroy',
+      };
+      if (id === 'phaser/src/renderer/events/index.js') return { RESIZE: 'resize' };
+      if (id === 'phaser/src/utils/object/GetFastValue.js') return (o: Record<string, unknown> | null, k: string, d: unknown) => (o && k in o ? o[k] : d);
+      if (id === 'phaser/src/math/Matrix4.js') return function MockM4() { return { identity() { return this; }, ortho() { return this; }, val: new Float32Array(16) }; };
+      if (id === 'phaser/src/renderer/webgl/Utils.js') return { getFloatsFromUintRGB: () => [1, 1, 1] };
+      if (id === 'phaser/src/renderer/webgl/WebGLShader.js') return function MockShader() {};
+      throw new Error(`Unexpected WebGLPipeline require: ${id}`);
+    }) as { prototype: { restoreContext: () => void } };
+
+    const makeFakeRenderer = () => ({
+      game: {},
+      gl: {
+        DEPTH_TEST: 1, CULL_FACE: 2, STENCIL_TEST: 3, DEPTH_BUFFER_BIT: 4, STENCIL_BUFFER_BIT: 8,
+        disable() {}, clear() {}, viewport() {},
+      },
+      width: 640,
+      height: 360,
+      contextLost: false,
+      currentProgram: null,
+      currentActiveTexture: 0,
+      currentTexture: [],
+      hasActiveStencilMask: () => false,
+    });
+
+    // R251-2a: real SlimPipelineManager.restoreContext() when a pipeline destroys PM mid-restore + post-destroy calls
+    {
+      const renderer = makeFakeRenderer();
+      const pm = new SlimPM(renderer);
+      let postRestoreRuns = 0;
+      let rebindRuns = 0;
+      const killerPipeline = {
+        name: 'Killer',
+        flush() {},
+        restoreContext() { (pm.destroy as () => void)(); },
+        rebind() { rebindRuns += 1; },
+        destroy() {},
+      };
+      const secondPipeline = {
+        name: 'Second',
+        flush() {},
+        restoreContext() { postRestoreRuns += 1; },
+        destroy() {},
+      };
+      (pm.pipelines as { set: (k: string, v: unknown) => void }).set('Killer', killerPipeline);
+      (pm.pipelines as { set: (k: string, v: unknown) => void }).set('Second', secondPipeline);
+      pm.current = killerPipeline;
+
+      expect(() => (pm.restoreContext as () => void)()).not.toThrow();
+      expect(pm.pipelines).toBeNull();
+      expect(postRestoreRuns).toBe(0);
+      expect(rebindRuns).toBe(0);
+
+      // Post-destroy restoreContext() & rebind() are safe no-ops
+      expect(() => (pm.restoreContext as () => void)()).not.toThrow();
+      expect(() => (pm.rebind as (p?: unknown) => void)(killerPipeline)).not.toThrow();
+
+      // Also verify mid-restore destroy triggered from postPipelineInstances aborts before remaining posts & rebind()
+      const rendererPost = makeFakeRenderer();
+      const pmPost = new SlimPM(rendererPost);
+      let postSecondRuns = 0;
+      let postRebindRuns = 0;
+      pmPost.current = { flush() {}, rebind() { postRebindRuns += 1; }, destroy() {} };
+      (pmPost.postPipelineInstances as Array<Record<string, unknown>>).push(
+        { restoreContext() { (pmPost.destroy as () => void)(); }, destroy() {} },
+        { restoreContext() { postSecondRuns += 1; }, destroy() {} },
+      );
+      expect(() => (pmPost.restoreContext as () => void)()).not.toThrow();
+      expect(pmPost.pipelines).toBeNull();
+      expect(postSecondRuns).toBe(0);
+      expect(postRebindRuns).toBe(0);
+    }
+
+    // R251-2b: SlimWebGLPipeline.restoreContext() post-destroy & mid-shader-loop destroy
+    {
+      const deadPipeline = {
+        _destroyed: true,
+        _destroying: false,
+        renderer: null,
+        gl: null,
+        shaders: null,
+        vertexBuffer: null,
+        activeTextures: [],
+        batch: [],
+      };
+      expect(() => SlimWGP.prototype.restoreContext.call(deadPipeline)).not.toThrow();
+
+      let secondShaderSynced = 0;
+      const midDestroyPipeline: Record<string, unknown> = {
+        _destroyed: false,
+        _destroying: false,
+        renderer: {},
+        gl: { ARRAY_BUFFER: 1, bindBuffer() {} },
+        vertexBuffer: null,
+        activeTextures: [],
+        batch: [],
+        shaders: [
+          {
+            syncUniforms() {
+              midDestroyPipeline._destroyed = true;
+              midDestroyPipeline.renderer = null;
+              midDestroyPipeline.gl = null;
+              midDestroyPipeline.shaders = null;
+            },
+            rebind() { secondShaderSynced += 100; },
+          },
+          {
+            syncUniforms() { secondShaderSynced += 1; },
+            rebind() { secondShaderSynced += 10; },
+          },
+        ],
+      };
+      expect(() => SlimWGP.prototype.restoreContext.call(midDestroyPipeline)).not.toThrow();
+      expect(secondShaderSynced).toBe(0);
+    }
+
+    // R251-3: SlimPipelineManager.destroy() re-entrant destroy() triggered inside flush()
+    {
+      const renderer = makeFakeRenderer();
+      const pm = new SlimPM(renderer);
+      let destroyedCount = 0;
+      const reentrantPipe = {
+        name: 'Reentrant',
+        flush() { (pm.destroy as () => void)(); },
+        destroy() { destroyedCount += 1; },
+      };
+      (pm.pipelines as { set: (k: string, v: unknown) => void }).set('Reentrant', reentrantPipe);
+      pm.current = reentrantPipe;
+
+      expect(() => (pm.destroy as () => void)()).not.toThrow();
+      expect(destroyedCount).toBe(1);
+      expect(pm.pipelines).toBeNull();
+      expect(pm.renderer).toBeNull();
+      // Repeated destroy after completion remains idempotent
+      expect(() => (pm.destroy as () => void)()).not.toThrow();
+      expect(destroyedCount).toBe(1);
+    }
   });
 });
 
