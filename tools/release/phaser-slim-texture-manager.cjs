@@ -504,8 +504,11 @@ var TextureManager = new Class({
         return texture ? commitBaseTexture(this, key, texture, origList) : null;
     },
 
-    createCanvas (key, width = 256, height = 256)
+    createCanvas (key, width, height)
     {
+        if (width === undefined) { width = 256; }
+        if (height === undefined) { height = 256; }
+
         if (isDead(this) || !this.checkKey(key))
         {
             return null;
@@ -549,8 +552,10 @@ var TextureManager = new Class({
         }
     },
 
-    addCanvas (key, source, skipCache = false)
+    addCanvas (key, source, skipCache)
     {
+        if (skipCache === undefined) { skipCache = false; }
+
         if (isDead(this) || !source)
         {
             return null;
@@ -647,8 +652,10 @@ var TextureManager = new Class({
         return !!(this.list && hasOwn(this.list, key));
     },
 
-    get (key = '__DEFAULT')
+    get (key)
     {
+        if (key === undefined) { key = '__DEFAULT'; }
+
         if (hasOwn(this.list, key))
         {
             return this.list[key];

@@ -40,7 +40,7 @@ var UpdateList = new Class({
         if (!this._destroyed && !this._destroying && !this._booted && this.systems && this.systems.events)
         {
             this.systems.events.once(SceneEvents.DESTROY, this.destroy, this);
-            this._booted = true;
+            if (!this._destroyed && !this._destroying) { this._booted = true; }
         }
     },
 
@@ -49,7 +49,7 @@ var UpdateList = new Class({
         if (!this._destroyed && !this._destroying && !this._started && this.systems && this.systems.events)
         {
             this.systems.events.once(SceneEvents.SHUTDOWN, this.shutdown, this);
-            this._started = true;
+            if (!this._destroyed && !this._destroying) { this._started = true; }
         }
     },
 
@@ -61,7 +61,7 @@ var UpdateList = new Class({
 
     update () { return this._active; },
 
-    sceneUpdate () {},
+    sceneUpdate (_time, _delta) {},
 
     getActive () { return this._active; },
 

@@ -54,7 +54,7 @@ var PostPipeline = {
         return this;
     },
 
-    getPostPipeline () { return []; },
+    getPostPipeline (_pipeline) { return []; },
 
     resetPostPipeline (resetData)
     {
@@ -83,7 +83,7 @@ var PostPipeline = {
         g.rethrow();
     },
 
-    removePostPipeline () { return this; },
+    removePostPipeline (_pipeline) { return this; },
 
     clearFX ()
     {

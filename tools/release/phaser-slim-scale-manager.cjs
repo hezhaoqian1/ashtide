@@ -419,16 +419,22 @@ var ScaleManager = new Class({
         return this.refresh();
     },
 
-    setSnap (snapWidth = 0, snapHeight = snapWidth)
+    setSnap (snapWidth, snapHeight)
     {
+        if (snapWidth === undefined) { snapWidth = 0; }
+        if (snapHeight === undefined) { snapHeight = snapWidth; }
+
         this.displaySize.setSnap(snapWidth, snapHeight);
 
         return this.refresh();
     },
 
-    refresh (previousWidth = this.width, previousHeight = this.height)
+    refresh (previousWidth, previousHeight)
     {
         var s = this;
+
+        if (previousWidth === undefined) { previousWidth = s.width; }
+        if (previousHeight === undefined) { previousHeight = s.height; }
 
         if (!s.canvasBounds || !s.displayScale)
         {

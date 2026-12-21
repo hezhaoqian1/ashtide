@@ -75,16 +75,20 @@ var Graphics = new Class({
         s.fillStyle(0, 0);
     },
 
-    lineStyle (lineWidth, color, alpha = 1)
+    lineStyle (lineWidth, color, alpha)
     {
+        if (alpha === undefined) { alpha = 1; }
+
         this.commandBuffer.push(Commands.LINE_STYLE, lineWidth, color, alpha);
         this._lineWidth = lineWidth;
 
         return this;
     },
 
-    fillStyle (color, alpha = 1)
+    fillStyle (color, alpha)
     {
+        if (alpha === undefined) { alpha = 1; }
+
         this.commandBuffer.push(Commands.FILL_STYLE, color, alpha);
 
         return this;

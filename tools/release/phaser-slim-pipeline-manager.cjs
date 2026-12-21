@@ -623,8 +623,11 @@ var PipelineManager = new Class({
         ArrayRemove(this.postPipelineInstances, pipeline);
     },
 
-    remove (name, removeClass = true, removePostPipelineClass = true)
+    remove (name, removeClass, removePostPipelineClass)
     {
+        if (removeClass === undefined) { removeClass = true; }
+        if (removePostPipelineClass === undefined) { removePostPipelineClass = true; }
+
         var s = this;
 
         s.pipelines.delete(name);
@@ -743,8 +746,10 @@ var PipelineManager = new Class({
         this.rebind(active);
     },
 
-    rebind (pipeline = this.previous)
+    rebind (pipeline)
     {
+        if (pipeline === undefined) { pipeline = this.previous; }
+
         var renderer = this.renderer;
         var gl = renderer.gl;
 
