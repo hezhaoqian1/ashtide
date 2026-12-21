@@ -914,12 +914,12 @@ function isLiveExpansionFxEntry(entry: {
   return entry.active && isPosTimerMs(entry.remainingMs) && isPosTimerMs(entry.lifeMs);
 }
 
-function isLiveElapsedFxTiming(active: boolean, elapsedMs: number, lifeMs: number): boolean {
-  return active && Number.isFinite(elapsedMs) && elapsedMs >= 0 && isPosTimerMs(lifeMs) && elapsedMs < lifeMs;
-}
-
 function isSafeFxScalar(v: number | undefined): boolean {
   return v === undefined || (Number.isFinite(v) && Math.abs(v) <= 1e6);
+}
+
+function isLiveElapsedFxTiming(active: boolean, elapsedMs: number, lifeMs: number): boolean {
+  return active && Number.isFinite(elapsedMs) && elapsedMs >= 0 && isPosTimerMs(lifeMs) && elapsedMs < lifeMs;
 }
 
 function countThrottledFxPool(
