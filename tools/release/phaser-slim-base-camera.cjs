@@ -29,7 +29,7 @@ var ValueToColor = require('./phaser-slim-value-to-color.cjs');
 var Vector2 = require('./phaser-slim-vector2.cjs');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
-var BaseCamera = new Class({
+var BaseCameraDef = {
 
     Extends: EventEmitter,
 
@@ -121,9 +121,11 @@ var BaseCamera = new Class({
 
         var c = Math.cos(this.rotation);
         var s = Math.sin(this.rotation);
+        var scrX = this.scrollX;
+        var scrY = this.scrollY;
 
-        var sx = x + ((this.scrollX * c - this.scrollY * s) * this.zoomX);
-        var sy = y + ((this.scrollX * s + this.scrollY * c) * this.zoomY);
+        var sx = x + ((scrX * c - scrY * s) * this.zoomX);
+        var sy = y + ((scrX * s + scrY * c) * this.zoomY);
 
         output.x = (sx * ima + sy * imc) + ime;
         output.y = (sx * imb + sy * imd) + imf;
@@ -333,82 +335,11 @@ var BaseCamera = new Class({
         g.rethrow();
     },
 
-    x: {
-        get () { return this._x; },
-        set (value) { this._x = value; this.updateSystem(); }
-    },
-
-    y: {
-        get () { return this._y; },
-        set (value) { this._y = value; this.updateSystem(); }
-    },
-
-    width: {
-        get () { return this._width; },
-        set (value) { this._width = value; this.updateSystem(); }
-    },
-
-    height: {
-        get () { return this._height; },
-        set (value) { this._height = value; this.updateSystem(); }
-    },
-
-    scrollX: {
-        get () { return this._scrollX; },
-        set (value)
-        {
-            if (value !== this._scrollX)
-            {
-                this._scrollX = value;
-                this.dirty = true;
-            }
-        }
-    },
-
-    scrollY: {
-        get () { return this._scrollY; },
-        set (value)
-        {
-            if (value !== this._scrollY)
-            {
-                this._scrollY = value;
-                this.dirty = true;
-            }
-        }
-    },
-
     zoom: {
         get () { return (this._zoomX + this._zoomY) / 2; },
         set (value)
         {
             this._zoomX = this._zoomY = value;
-            this.dirty = true;
-        }
-    },
-
-    zoomX: {
-        get () { return this._zoomX; },
-        set (value)
-        {
-            this._zoomX = value;
-            this.dirty = true;
-        }
-    },
-
-    zoomY: {
-        get () { return this._zoomY; },
-        set (value)
-        {
-            this._zoomY = value;
-            this.dirty = true;
-        }
-    },
-
-    rotation: {
-        get () { return this._rotation; },
-        set (value)
-        {
-            this._rotation = value;
             this.dirty = true;
         }
     },
@@ -429,7 +360,29 @@ var BaseCamera = new Class({
         get () { return this.height / this.zoomY; }
     }
 
-});
+};
+
+for (let [ keys, mode ] of [ [ 'x y width height', 0 ], [ 'zoomX zoomY rotation', 1 ], [ 'scrollX scrollY', 2 ] ])
+{
+    for (let k of keys.split(' '))
+    {
+        let p = '_' + k;
+        BaseCameraDef[k] = {
+            get () { return this[p]; },
+            set (value)
+            {
+                if (mode !== 2 || value !== this[p])
+                {
+                    this[p] = value;
+                    if (mode) this.dirty = true;
+                    else this.updateSystem();
+                }
+            }
+        };
+    }
+}
+
+var BaseCamera = new Class(BaseCameraDef);
 
 slimUnsupported.attachPruned(
     BaseCamera.prototype,

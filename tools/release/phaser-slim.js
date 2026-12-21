@@ -46,17 +46,30 @@ import Key from 'phaser/src/input/keyboard/keys/Key.js';
 import KeyCodes from 'phaser/src/input/keyboard/keys/KeyCodes.js';
 import KeyboardPlugin from 'phaser/src/input/keyboard/KeyboardPlugin.js';
 
-// GameObjects & Factories actually used by Ashtide (Graphics, Image, Text)
+// GameObjects & inlined factories actually used by Ashtide (Graphics, Image, Text)
 import Graphics from 'phaser/src/gameobjects/graphics/Graphics.js';
 import Image from 'phaser/src/gameobjects/image/Image.js';
 import Text from 'phaser/src/gameobjects/text/Text.js';
-import 'phaser/src/gameobjects/graphics/GraphicsFactory.js';
-import 'phaser/src/gameobjects/image/ImageFactory.js';
-import 'phaser/src/gameobjects/text/TextFactory.js';
 
 // Scale & Textures barrels (BlendModes & ScaleModes are exposed directly via CONST)
 import Scale from 'phaser/src/scale/index.js';
 import Textures from 'phaser/src/textures/index.js';
+
+// Inline the 3 one-line stock GameObjectFactory registrations (exact stock arities: 1, 4, 4)
+const registerFactory = (type, Ctor, singleArg) =>
+  GameObjectFactory.register(
+    type,
+    singleArg
+      ? function (config) {
+          return this.displayList.add(new Ctor(this.scene, config));
+        }
+      : function (x, y, a, b) {
+          return this.displayList.add(new Ctor(this.scene, x, y, a, b));
+        },
+  );
+registerFactory('graphics', Graphics, 1);
+registerFactory('image', Image);
+registerFactory('text', Text);
 
 // Reference side-effect plugin imports so strict tree-shaking retains their registrations
 void [ScenePlugin, KeyboardPlugin];
