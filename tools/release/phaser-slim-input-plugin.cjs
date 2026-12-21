@@ -140,6 +140,7 @@ var def = {
 
         var eventEmitter = s.systems.events;
         var managerEvents = s.manager.events;
+        var startEmitted = false;
 
         try
         {
@@ -160,6 +161,7 @@ var def = {
             }
 
             s._started = s.enabled = true;
+            startEmitted = true;
             s.pluginEvents.emit(Events.START);
         }
         catch (err)
@@ -168,6 +170,10 @@ var def = {
 
             g.capture(err);
             s._started = false;
+            if (startEmitted && !s._destroyed && !s._destroying && s.pluginEvents)
+            {
+                g.run(s.pluginEvents.emit, s.pluginEvents, Events.SHUTDOWN);
+            }
             offRuntime(g, s, eventEmitter, managerEvents);
             g.rethrow();
         }
