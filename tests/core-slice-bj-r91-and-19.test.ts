@@ -1065,26 +1065,26 @@ describe('Core Slice BJ — #19 裂殖悬赏 optional sim contract', () => {
     spawnTarget(sCd, { hp: 5, maxHp: 5, isOffspring: true, y: roadDistToY(160) });
     stepSim(sCd, { aimX: TURRET_X, aimY: roadDistToY(160), holdFire: false });
     expect(sCd.cardMods.offspringKillCritPrimed).toBe(true);
-    const primedAtTick = sCd.tick;
 
-    // Consume prime charge via 1 volley on next tick
+    // Consume prime charge via 1 volley on next tick -> cooldown starts at consumption tick (R94-3)
     sCd.turret.fireCooldown = 0;
     stepSim(sCd, { aimX: TURRET_X, aimY: roadDistToY(300), holdFire: true });
     expect(sCd.cardMods.offspringKillCritPrimed).toBeUndefined();
+    const consumedAtTick = sCd.tick;
 
-    // Advance to primedAtTick + cdTicks - 1 -> kill offspring MUST be blocked by cooldown
-    while (sCd.tick < primedAtTick + cdTicks - 2) {
+    // Advance to consumedAtTick + cdTicks - 1 -> kill offspring MUST be blocked by cooldown
+    while (sCd.tick < consumedAtTick + cdTicks - 2) {
       stepSim(sCd, { aimX: TURRET_X, aimY: roadDistToY(300), holdFire: false });
     }
     spawnTarget(sCd, { hp: 5, maxHp: 5, isOffspring: true, y: roadDistToY(160) });
     stepSim(sCd, { aimX: TURRET_X, aimY: roadDistToY(300), holdFire: false });
-    expect(sCd.tick).toBe(primedAtTick + cdTicks - 1);
+    expect(sCd.tick).toBe(consumedAtTick + cdTicks - 1);
     expect(sCd.cardMods.offspringKillCritPrimed).toBeUndefined();
 
-    // Next tick (primedAtTick + cdTicks): cooldown expired -> kill offspring DOES prime!
+    // Next tick (consumedAtTick + cdTicks): cooldown expired -> kill offspring DOES prime!
     spawnTarget(sCd, { hp: 5, maxHp: 5, isOffspring: true, y: roadDistToY(160) });
     stepSim(sCd, { aimX: TURRET_X, aimY: roadDistToY(300), holdFire: false });
-    expect(sCd.tick).toBe(primedAtTick + cdTicks);
+    expect(sCd.tick).toBe(consumedAtTick + cdTicks);
     expect(sCd.cardMods.offspringKillCritPrimed).toBe(true);
   });
 
@@ -1245,11 +1245,11 @@ describe('Core Slice BJ — #19 裂殖悬赏 optional sim contract', () => {
       2,
     );
 
-    // (f) Still guarantees crit even under #33 Terminal Execution (which halves normal critChance)
+    // (f) Under #33 Terminal Execution: terminal hit (pierce=0) guarantees crit, while non-terminal hit obeys #33's 50% crit tax (R94-3)
     const s33 = makeTestState(
       'ashrain',
       9325,
-      { damage: 100, critChance: 0, critMultiplier: 2, heatPerShot: 0, pierce: 2 },
+      { damage: 100, critChance: 0, critMultiplier: 2, heatPerShot: 0, pierce: 0 },
       pool,
     );
     expect(applyUpgradeCard(s33, syn19.id, pool)).toBe(true);
@@ -1259,6 +1259,7 @@ describe('Core Slice BJ — #19 裂殖悬赏 optional sim contract', () => {
     const h33 = fireSingleVolleyAndCollectHits(s33, TURRET_X, roadDistToY(160));
     expect(h33.length).toBeGreaterThan(0);
     expect(h33[0]!.isCrit).toBe(true);
+    expect(s33.cardMods.offspringKillCritPrimed).toBeUndefined();
   });
 
   it('BJ-3.4 critArmorShredBonusAtMaxStacks adds clamped [0, 0.30] shred ONLY on main-turret crits at max stacks (not below max, not non-crit, not #05/#15)', () => {

@@ -476,6 +476,13 @@ export function hashSimState(state: SimState): string {
       h = hashFloat64(h, p.coldBoreJointDirectMult);
     }
     if (
+      p.coldBoreArmorShredBaked !== undefined &&
+      (!Number.isFinite(p.coldBoreArmorShredBaked) || p.coldBoreArmorShredBaked > 0)
+    ) {
+      h = hashInt32(h, 0x43424131);
+      h = hashFloat64(h, p.coldBoreArmorShredBaked);
+    }
+    if (
       p.offspringPrimedCritMult !== undefined &&
       (!Number.isFinite(p.offspringPrimedCritMult) || p.offspringPrimedCritMult > 0)
     ) {

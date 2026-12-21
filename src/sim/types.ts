@@ -357,9 +357,11 @@ export interface Projectile {
   armorShredMult?: number;
   /** Optional shield-only damage multiplier stamped by #07 cold_bore_burst when fired inside the cold band (only set when > 1; conditionally hashed). */
   coldBoreShieldDamageMult?: number;
-  /** Baked #07 cold-bore joint direct damage multiplier stamped ONLY on cold-bore projectiles while #32 choke_bore_sabot is active (conditionally hashed when > 0). */
+  /** Baked #07 cold-bore joint direct damage multiplier stamped on cold-bore projectiles while #12/#28/#30/#32 hit-time boost cards are active (conditionally hashed when > 0). */
   coldBoreJointDirectMult?: number;
-  /** Effective crit multiplier applied specifically by #19 offspring-kill guaranteed crit prime (unset for natural crits & baseline; stripped on #05 ricochet; conditionally hashed when > 0). */
+  /** Baked #07/#14/#49 empower armor shred bonus stamped when #19 max-stack crit armor shred is active so combined shred caps at MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS (conditionally hashed when > 0). */
+  coldBoreArmorShredBaked?: number;
+  /** Pending single-hit crit multiplier carried by #19 offspring-kill primed crit until consumed on first enemy hit (unset for natural crits & baseline; conditionally hashed when > 0). */
   offspringPrimedCritMult?: number;
   /** Optional shield-only damage multiplier stamped by #09 alternating_salvo_polarity on odd volleys (only set when > 1; conditionally hashed). */
   oddShieldDamageMult?: number;

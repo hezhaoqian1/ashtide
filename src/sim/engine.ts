@@ -90,6 +90,7 @@ import {
   tryRefundTerminalPierceExpansion,
   tryTriggerEmergencyBulkheadExpansion,
   updateSlagBleedCeaseStateExpansion,
+  type ColdBorePierceCapInfo,
   type ExpansionDamageCallbacks,
   type ExpansionDamageSource,
 } from './cardsExpansion.ts';
@@ -589,7 +590,17 @@ interface DamageAppliedOutcome {
   critMultApplied?: number;
 }
 const sweptHitScratch = { tHit: 0, hitX: 0, hitY: 0 };
-const projHitOutcomeScratch = { rawDamage: 0, isCrit: false, critMultApplied: 1 };
+const projHitOutcomeScratch = {
+  rawDamage: 0,
+  isCrit: false,
+  critMultApplied: 1,
+  coldBoreEffectiveDirectMult: 0,
+};
+const coldBorePierceCapScratch: ColdBorePierceCapInfo = {
+  skewerMult: 1,
+  chokeMult: 1,
+  appliedJointMult: 0,
+};
 const projHitAppliedScratch: DamageAppliedOutcome = {
   appliedDamage: 0,
   clampedOrBlocked: false,
@@ -659,6 +670,7 @@ interface MutableDamageApplication {
   critMultApplied?: number;
   coldBoreShieldDamageMult?: number;
   oddShieldDamageMult?: number;
+  coldBoreArmorShredBaked?: number;
 }
 function makeMutableDamageAppScratch(): MutableDamageApplication {
   return {
@@ -681,6 +693,7 @@ function makeMutableDamageAppScratch(): MutableDamageApplication {
     volleyId: undefined,
     coldBoreShieldDamageMult: undefined,
     oddShieldDamageMult: undefined,
+    coldBoreArmorShredBaked: undefined,
   };
 }
 const damageAppScratch: readonly [
@@ -2329,18 +2342,36 @@ function consumeAegisPlateBlock(state: SimState, aegisTicks: number): void {
   if (curHeat <= 0) {
     return;
   }
+  const maxHeat = sanitizeFinite(
+    turret.spec.maxHeat,
+    DEFAULT_TURRET_SPEC.maxHeat,
+    0,
+    1_000_000,
+  );
+  // [R94-1] Under #07 cold_bore_burst, #13 optional aegisHeatRefundOnBlock cannot refund
+  // inside or pull turret heat down into the cold-bore band.
+  const coldFloorHeat = resolveColdBoreHeatFloor(cm.coldBoreColdThreshold, maxHeat);
+  if (coldFloorHeat > 0 && curHeat <= coldFloorHeat) {
+    return;
+  }
+  const cappedForCold =
+    coldFloorHeat > 0 ? Math.min(refund, Math.max(0, curHeat - coldFloorHeat)) : refund;
+  if (cappedForCold <= 0) {
+    return;
+  }
   const redlinePreHeat =
     deferKillVentInAsherStep && pendingIncomingHeatInAsherStep > 0
       ? curHeat + pendingIncomingHeatInAsherStep
       : undefined;
-  const allowedRefund = clampExpansionHeatRefund(state, refund, curHeat, redlinePreHeat);
+  const allowedRefund = clampExpansionHeatRefund(state, cappedForCold, curHeat, redlinePreHeat);
   if (allowedRefund <= 0) {
     return;
   }
   const cryoFloor = resolveCryoInversionHeatFloor(state);
+  const minFloor = Math.max(coldFloorHeat, cryoFloor);
   turret.heat =
-    cryoFloor > 0
-      ? Math.max(cryoFloor, curHeat - allowedRefund)
+    minFloor > 0
+      ? Math.min(curHeat, Math.max(minFloor, curHeat - allowedRefund))
       : Math.max(0, curHeat - allowedRefund);
   syncTurretThrottleDerived(turret, state);
 }
@@ -3051,6 +3082,18 @@ function applyMutualFragilityKillHeatRefund(
       cryoHeatFloor = maxHeat * cryoMaxRatio;
     }
   }
+  const maxHeat = sanitizeFinite(
+    turret.spec.maxHeat,
+    DEFAULT_TURRET_SPEC.maxHeat,
+    0,
+    1_000_000,
+  );
+  // [R94-1] Under #07 cold_bore_burst, #20 mutual_fragility_pact killHeatRefund cannot vent
+  // inside or pull heat down into the cold-bore band, deducting only realized vented budget.
+  const coldFloorHeat = resolveColdBoreHeatFloor(cm.coldBoreColdThreshold, maxHeat);
+  if (coldFloorHeat > 0 && curHeat <= coldFloorHeat) {
+    return;
+  }
   const clampedRefund = Math.min(MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX, rawRefund);
   const rawUsed = cm.mutualFragilityHeatRefundBudgetUsed;
   const used =
@@ -3063,17 +3106,25 @@ function applyMutualFragilityKillHeatRefund(
   if (remainingCap <= 1e-9) {
     return;
   }
-  const actualRefund = Math.min(curHeat, clampedRefund, remainingCap);
-  if (cryoHeatFloor > 0 && curHeat - actualRefund <= cryoHeatFloor + 1e-9) {
+  const maxVentable = coldFloorHeat > 0 ? Math.max(0, curHeat - coldFloorHeat) : curHeat;
+  const requestedRefund = Math.min(curHeat, maxVentable, clampedRefund, remainingCap);
+  if (cryoHeatFloor > 0 && curHeat - requestedRefund <= cryoHeatFloor + 1e-9) {
     return;
   }
-  if (actualRefund > 0) {
-    turret.heat = Math.max(0, curHeat - actualRefund);
-    cm.mutualFragilityHeatRefundBudgetUsed = Math.min(
-      MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
-      used + actualRefund,
-    );
-    syncTurretThrottleDerived(turret, state);
+  if (requestedRefund > 0) {
+    const nextHeat =
+      coldFloorHeat > 0
+        ? Math.min(curHeat, Math.max(coldFloorHeat, curHeat - requestedRefund))
+        : Math.max(0, curHeat - requestedRefund);
+    const actualRefund = Math.max(0, curHeat - nextHeat);
+    if (actualRefund > 0) {
+      turret.heat = nextHeat;
+      cm.mutualFragilityHeatRefundBudgetUsed = Math.min(
+        MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
+        used + actualRefund,
+      );
+      syncTurretThrottleDerived(turret, state);
+    }
   }
 }
 
@@ -3098,6 +3149,7 @@ interface DamageApplication {
   readonly critMultApplied?: number;
   readonly coldBoreShieldDamageMult?: number;
   readonly oddShieldDamageMult?: number;
+  readonly coldBoreArmorShredBaked?: number;
 }
 
 const expansionImmediateKbPool: MutableKnockbackCandidate[] = [];
@@ -4823,12 +4875,32 @@ function applyDamageToAsher(
         Math.trunc(sanitizeFinite(cmShred.offspringHarvestStacks, 0, 0, maxHarvestStacks)),
       );
       if (curHarvestStacks >= maxHarvestStacks) {
-        const bonusCritShred = clamp(
+        let bonusCritShred = clamp(
           maxStackCritShredRaw,
           0,
           MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS,
         );
-        armorShred = clamp(armorShred + bonusCritShred * armorShredMult, 0, 1);
+        // [R94-3] Clamp #19 max-stack crit armor shred alongside #07/#14/#49 baked empower shred
+        // to MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS (0.40) while preserving warm-zone full shred.
+        const bakedColdEmpowerShred =
+          params.coldBoreArmorShredBaked !== undefined &&
+          Number.isFinite(params.coldBoreArmorShredBaked) &&
+          params.coldBoreArmorShredBaked > 0
+            ? clamp(params.coldBoreArmorShredBaked, 0, 1)
+            : 0;
+        if (bakedColdEmpowerShred > 0) {
+          const shredCap = Math.max(
+            MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS,
+            bakedColdEmpowerShred,
+            bonusCritShred,
+          );
+          if (bakedColdEmpowerShred + bonusCritShred > shredCap) {
+            bonusCritShred = Math.max(0, shredCap - bakedColdEmpowerShred);
+          }
+        }
+        if (bonusCritShred > 0) {
+          armorShred = clamp(armorShred + bonusCritShred * armorShredMult, 0, 1);
+        }
       }
     }
   }
@@ -5193,8 +5265,9 @@ function applyDamageToAsher(
           cm.offspringHarvestStacks = curStacks + 1;
         }
       }
-      // [Slice BJ] Optional #19 offspring-kill guaranteed crit prime (cooldown-gated, max 1 charge,
-      // strictly blocked by overheat & #44/#59 no-crit gates; opt-in via offspringKillCritPrimeCooldownSec > 0).
+      // [Slice BJ & R94-3] Optional #19 offspring-kill guaranteed crit prime (max 1 charge,
+      // cooldown starts ONLY when fireTurretVolley actually consumes the prime, strictly blocked
+      // by overheat & #44/#59 no-crit gates; opt-in via offspringKillCritPrimeCooldownSec > 0).
       const primeCdSec =
         cm.offspringKillCritPrimeCooldownSec !== undefined &&
         Number.isFinite(cm.offspringKillCritPrimeCooldownSec)
@@ -5218,10 +5291,6 @@ function applyDamageToAsher(
           (!Number.isFinite(rawPrimeCdTicks) || Math.trunc(rawPrimeCdTicks) > 0);
         if (!primeOnCooldown) {
           cm.offspringKillCritPrimed = true;
-          cm.offspringKillCritPrimeCooldownTicks = Math.max(
-            1,
-            Math.min(3600, Math.round(primeCdSec * TICK_RATE)),
-          );
         }
       }
     }
@@ -5418,6 +5487,7 @@ function applyDamageToAsher(
             shrapnelApp.critMultApplied = undefined;
             shrapnelApp.coldBoreShieldDamageMult = undefined;
             shrapnelApp.oddShieldDamageMult = undefined;
+            shrapnelApp.coldBoreArmorShredBaked = undefined;
             applyDamageToAsher(state, other, shrapnelApp, events, undefined, killingProjectile);
             if (other.hp <= 0) {
               notifyExpansionSideKill();
@@ -7787,6 +7857,7 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
         app.critMultApplied = undefined;
         app.coldBoreShieldDamageMult = undefined;
         app.oddShieldDamageMult = undefined;
+        app.coldBoreArmorShredBaked = undefined;
         applyDamageToAsher(state, asher, app, events);
         hitCount += 1;
 
@@ -8356,6 +8427,9 @@ function fireTurretVolley(
   let combinedColdEmpowerDirectDamageMult = combinedColdPostHoldDamageMult;
   let effectiveTotalColdEmpowerDirectMult = combinedColdPostHoldDamageMult;
   let effectiveExpansionDirectMult = expansionShotModsScratch.directDamageMult;
+  let bakedColdEmpowerArmorShred = coldBoreActiveOnShot
+    ? combinedColdPostHoldArmorShred
+    : fieldRepairPostHoldArmorShred;
   let projArmorShredBonus: number;
   if (
     coldBoreActiveOnShot &&
@@ -8415,6 +8489,7 @@ function fireTurretVolley(
           rawShieldEmpowerShred,
         );
       }
+      bakedColdEmpowerArmorShred = combinedColdEmpowerArmorShred;
       projArmorShredBonus = clamp(combinedColdEmpowerArmorShred + otherExpansionExtraShred, 0, 1);
     } else {
       projArmorShredBonus = clamp(
@@ -8455,10 +8530,23 @@ function fireTurretVolley(
     }
   }
 
+  const hasColdBoreHitCapCard =
+    state.expansionMods?.hasChokeBoreSabot === true ||
+    state.expansionMods?.hasSkewerRupture === true ||
+    state.expansionMods?.hasVacuumSlipstream === true ||
+    sanitizeFinite(cm.longRangeFarDamageMult, 1, 0, 100) > 1;
   const stampColdBoreJointDirectMult =
-    coldBoreActiveOnShot && state.expansionMods?.hasChokeBoreSabot === true
+    coldBoreActiveOnShot && hasColdBoreHitCapCard
       ? effectiveTotalColdEmpowerDirectMult
       : 0;
+  const stampColdBoreArmorShredBaked =
+    bakedColdEmpowerArmorShred > 0 &&
+    cm.offspringMaxStacksCritArmorShredBonus !== undefined &&
+    Number.isFinite(cm.offspringMaxStacksCritArmorShredBonus) &&
+    cm.offspringMaxStacksCritArmorShredBonus > 0
+      ? bakedColdEmpowerArmorShred
+      : 0;
+  const sanitizedFarPierceBonus = sanitizeFarPierceBonus(cm.longRangeFarPierceBonus);
 
   const baseSpreadRad = sanitizeFinite(
     spec.spreadRad,
@@ -8569,14 +8657,11 @@ function fireTurretVolley(
       ? rawCritChance * 0.5
       : rawCritChance;
   const effectiveCritMult = critStatsScratch.critMultiplier;
-  // [Slice BJ] Consume optional #19 offspring-kill guaranteed crit prime once per main-turret volley
-  // (strictly blocked by #44/#59 no-crit gates; never touched by #05 ricochet or #15 counter-salvo).
-  let volleyCritPrimed = false;
-  if (cm.offspringKillCritPrimed === true) {
+  // [R94-3] Clear primed charge immediately under #44/#59 no-crit gates; otherwise evaluate
+  // on the center pellet AFTER rolling naturalIsCrit so natural crits preserve the prime and
+  // consumption cooldown starts strictly when the prime is consumed.
+  if (critZeroedByCard && cm.offspringKillCritPrimed === true) {
     cm.offspringKillCritPrimed = undefined;
-    if (!critZeroedByCard) {
-      volleyCritPrimed = true;
-    }
   }
 
   const emberVolleyId =
@@ -8623,9 +8708,28 @@ function fireTurretVolley(
     }
 
     const naturalIsCrit = nextFloat(state) < effectiveCritChance;
-    const isCrit = naturalIsCrit || volleyCritPrimed;
-    const offspringPrimedCritMult =
-      volleyCritPrimed && !naturalIsCrit ? Math.max(1, effectiveCritMult) : 0;
+    let offspringPrimedCritMult = 0;
+    if (
+      i === volleyCenterIdx &&
+      !naturalIsCrit &&
+      !critZeroedByCard &&
+      cm.offspringKillCritPrimed === true
+    ) {
+      cm.offspringKillCritPrimed = undefined;
+      const primeCdSec =
+        cm.offspringKillCritPrimeCooldownSec !== undefined &&
+        Number.isFinite(cm.offspringKillCritPrimeCooldownSec)
+          ? clamp(cm.offspringKillCritPrimeCooldownSec, 0, 60)
+          : 0;
+      if (primeCdSec > 0) {
+        cm.offspringKillCritPrimeCooldownTicks = Math.max(
+          1,
+          Math.min(3600, Math.round(primeCdSec * TICK_RATE)),
+        );
+      }
+      offspringPrimedCritMult = Math.max(1, effectiveCritMult);
+    }
+    const isCrit = naturalIsCrit;
     const stampedCritMult =
       isCrit &&
       (state.expansionMods?.hasKilnDraftBellows === true ||
@@ -8737,6 +8841,12 @@ function fireTurretVolley(
         armorShredBonus: projArmorShredBonus,
         ...(projArmorShredMult !== 1 ? { armorShredMult: projArmorShredMult } : {}),
         ...(coldBoreShieldDamageMult > 1 ? { coldBoreShieldDamageMult } : {}),
+        ...(stampColdBoreJointDirectMult > 0
+          ? { coldBoreJointDirectMult: stampColdBoreJointDirectMult }
+          : {}),
+        ...(stampColdBoreArmorShredBaked > 0
+          ? { coldBoreArmorShredBaked: stampColdBoreArmorShredBaked }
+          : {}),
         ...(oddShieldDamageMult > 1 ? { oddShieldDamageMult } : {}),
         ...(expansionShotModsScratch.isShieldEmpowered ? { isShieldEmpowered: true } : {}),
         ...(expansionShotModsScratch.isAegisForgeShot ? { isAegisForgeShot: true } : {}),
@@ -8910,6 +9020,9 @@ function fireTurretVolley(
         ...(stampColdBoreJointDirectMult > 0
           ? { coldBoreJointDirectMult: stampColdBoreJointDirectMult }
           : {}),
+        ...(stampColdBoreArmorShredBaked > 0
+          ? { coldBoreArmorShredBaked: stampColdBoreArmorShredBaked }
+          : {}),
         ...(oddShieldDamageMult > 1 ? { oddShieldDamageMult } : {}),
         ...(expansionShotModsScratch.isShieldEmpowered ? { isShieldEmpowered: true } : {}),
         ...(expansionShotModsScratch.isAegisForgeShot ? { isAegisForgeShot: true } : {}),
@@ -9000,7 +9113,15 @@ function fireTurretVolley(
       ...(stampColdBoreJointDirectMult > 0
         ? { coldBoreJointDirectMult: stampColdBoreJointDirectMult }
         : {}),
+      ...(stampColdBoreArmorShredBaked > 0
+        ? { coldBoreArmorShredBaked: stampColdBoreArmorShredBaked }
+        : {}),
       ...(oddShieldDamageMult > 1 ? { oddShieldDamageMult } : {}),
+      ...(pelletColdBorePierceBonus > 0 &&
+      sanitizedFarPierceBonus > 0 &&
+      pelletColdBorePierceBonus >= sanitizedFarPierceBonus
+        ? { farPierceGranted: true }
+        : {}),
       ...(expansionShotModsScratch.isShieldEmpowered ? { isShieldEmpowered: true } : {}),
       ...(expansionShotModsScratch.isAegisForgeShot ? { isAegisForgeShot: true } : {}),
       ...(state.expansionMods?.hasCasingBypass === true && turret.throttleTier >= 2
@@ -10297,6 +10418,7 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
         app.critMultApplied = undefined;
         app.coldBoreShieldDamageMult = undefined;
         app.oddShieldDamageMult = undefined;
+        app.coldBoreArmorShredBaked = undefined;
         applyDamageToAsher(state, asher, app, events);
         if (asher.hp <= 0) {
           anyAsherKilled = true;
@@ -10386,6 +10508,9 @@ function resolveProjectileImpact(
   projCritMultApplied?: number,
   twinBeamHitX?: number,
   twinBeamHitY?: number,
+  offspringPrimedCritMult = 0,
+  coldBoreBakedDirect = 0,
+  coldBorePierceInfo?: ColdBorePierceCapInfo,
 ): void {
   let dmg = baseRawDamage;
   let crit = baseIsCrit;
@@ -10448,7 +10573,87 @@ function resolveProjectileImpact(
       isReturningBladeReturn,
     );
   }
-  dmg *= computeVacuumBossDamageMult(state, asher, isRicochetShot, _piercedCount);
+
+  // [R92-1] Unified #07 cold-bore joint direct cap across hit-time cards (#12/#28/#30/#32)
+  // while keeping solo cards, warm shots, Target 1, near-range penalty, and native ramp bit-exact.
+  const rawVacMult = computeVacuumBossDamageMult(state, asher, isRicochetShot, _piercedCount);
+  let rawFarMult = 1;
+  let nearRangeMult = 1;
+  let inLongRangeFarZone = false;
+  if (projTickModsScratch.longRangeActive) {
+    const lrDx = asher.x - state.turret.x;
+    const lrDy = asher.y - state.turret.y;
+    const distRoad = Math.sqrt(lrDx * lrDx + lrDy * lrDy) / ROAD_TO_WORLD_SCALE;
+    if (distRoad > projTickModsScratch.longRangeFarThreshold) {
+      inLongRangeFarZone = true;
+      rawFarMult = projTickModsScratch.longRangeFarDamageMult;
+    } else if (distRoad < projTickModsScratch.longRangeNearThreshold) {
+      nearRangeMult = projTickModsScratch.longRangeNearDamageMult;
+    }
+  }
+  const safeBakedColdDirect =
+    !isRicochetShot && Number.isFinite(coldBoreBakedDirect) && coldBoreBakedDirect > 0
+      ? sanitizeFinite(coldBoreBakedDirect, 0, 0, 100)
+      : 0;
+  const skewerBoost =
+    coldBorePierceInfo !== undefined && coldBorePierceInfo.skewerMult > 1
+      ? coldBorePierceInfo.skewerMult
+      : 1;
+  const chokeBoost =
+    coldBorePierceInfo !== undefined && coldBorePierceInfo.chokeMult > 1
+      ? coldBorePierceInfo.chokeMult
+      : 1;
+  const vacBoost = rawVacMult > 1 ? rawVacMult : 1;
+  const farBoost = rawFarMult > 1 ? rawFarMult : 1;
+  const hasAnyColdBoreHitBoost =
+    skewerBoost > 1 || chokeBoost > 1 || vacBoost > 1 || farBoost > 1;
+  let effectiveColdBoreDirectOnHit = 0;
+
+  if (safeBakedColdDirect > 0 && hasAnyColdBoreHitBoost) {
+    const appliedBeforeImpact =
+      coldBorePierceInfo !== undefined && coldBorePierceInfo.appliedJointMult > 0
+        ? coldBorePierceInfo.appliedJointMult
+        : safeBakedColdDirect;
+    const uncappedTotalJoint =
+      safeBakedColdDirect * skewerBoost * chokeBoost * vacBoost * farBoost;
+    let effectiveTotalJoint = uncappedTotalJoint;
+    if (safeBakedColdDirect > 1) {
+      const soloColdDirect = sanitizeFinite(state.cardMods.coldBoreColdDamageMult, 1, 0, 100);
+      const jointDirectCap = Math.max(
+        MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
+        safeBakedColdDirect,
+        soloColdDirect,
+        skewerBoost,
+        chokeBoost,
+        vacBoost,
+        farBoost,
+      );
+      if (effectiveTotalJoint > jointDirectCap) {
+        effectiveTotalJoint = jointDirectCap;
+      }
+    }
+    if (appliedBeforeImpact > 0) {
+      dmg *= effectiveTotalJoint / appliedBeforeImpact;
+    }
+    if (rawVacMult < 1) {
+      dmg *= rawVacMult;
+    }
+    if (rawFarMult < 1) {
+      dmg *= rawFarMult;
+    }
+    if (nearRangeMult !== 1) {
+      dmg *= nearRangeMult;
+    }
+    effectiveColdBoreDirectOnHit = effectiveTotalJoint;
+  } else {
+    dmg *= rawVacMult;
+    if (inLongRangeFarZone) {
+      dmg *= rawFarMult;
+    } else if (nearRangeMult !== 1) {
+      dmg *= nearRangeMult;
+    }
+  }
+
   if (em !== undefined && !isRicochetShot) {
     if (em.hasSlagContagion === true && !hasActiveNegativeStatusExpansion(state, asher)) {
       dmg *= sanitizeFinite(em.slagContagionCleanTargetMult ?? 0.85, 0.85, 0.05, 10);
@@ -10471,47 +10676,61 @@ function resolveProjectileImpact(
     );
   }
 
-  if (projTickModsScratch.longRangeActive) {
-    const distRoad =
-      Math.hypot(asher.x - state.turret.x, asher.y - state.turret.y) / ROAD_TO_WORLD_SCALE;
-    if (distRoad > projTickModsScratch.longRangeFarThreshold) {
-      dmg *= projTickModsScratch.longRangeFarDamageMult;
-      if (
-        !crit &&
-        projTickModsScratch.longRangeFarCritBonus > 0 &&
-        em?.hasCapacitorStrike !== true &&
-        !(em?.hasWeldDroneBay === true && (em.weldCritChanceOverride ?? 0) <= 0)
-      ) {
-        fillEffectiveCritStats(state);
-        const projGearshiftCrit = clamp(sanitizeFinite(gearshiftBonusCrit, 0, 0, 1), 0, 1);
-        const baseCrit = clamp(critStatsScratch.critChance + projGearshiftCrit, 0, 1);
-        let farCritCondChance: number;
-        if (em?.hasTerminalExecution === true) {
-          const effBaseCrit = baseCrit * 0.5;
-          const remainingBonus = Math.max(0, 0.5 - effBaseCrit);
-          const effFarBonus = Math.min(remainingBonus, projTickModsScratch.longRangeFarCritBonus * 0.5);
-          farCritCondChance =
-            effBaseCrit >= 1 ? 0 : clamp(effFarBonus / (1 - effBaseCrit), 0, 1);
-        } else {
-          farCritCondChance =
-            baseCrit >= 1
-              ? 0
-              : clamp(projTickModsScratch.longRangeFarCritBonus / (1 - baseCrit), 0, 1);
-        }
-        if (farCritCondChance > 0 && nextFloat(state) < farCritCondChance) {
-          crit = true;
-          appliedCritMult = critStatsScratch.critMultiplier;
-          dmg *= appliedCritMult;
-        }
-      }
-    } else if (distRoad < projTickModsScratch.longRangeNearThreshold) {
-      dmg *= projTickModsScratch.longRangeNearDamageMult;
+  // [R94-3] Single-hit #19 offspring-kill primed crit (center-pellet & first-hit only),
+  // subject to #33 Terminal Execution's 50% non-terminal crit halving tax.
+  const critZeroedOnImpact =
+    em?.hasCapacitorStrike === true ||
+    (em?.hasWeldDroneBay === true && (em.weldCritChanceOverride ?? 0) <= 0);
+  if (
+    !crit &&
+    !isRicochetShot &&
+    !critZeroedOnImpact &&
+    Number.isFinite(offspringPrimedCritMult) &&
+    offspringPrimedCritMult > 0
+  ) {
+    const primedAllowed =
+      em?.hasTerminalExecution === true && !isTerminalHit
+        ? nextFloat(state) < 0.5
+        : true;
+    if (primedAllowed) {
+      crit = true;
+      appliedCritMult = Math.max(1, offspringPrimedCritMult);
+      dmg *= appliedCritMult;
+    }
+  }
+
+  if (
+    inLongRangeFarZone &&
+    !crit &&
+    projTickModsScratch.longRangeFarCritBonus > 0 &&
+    !critZeroedOnImpact
+  ) {
+    fillEffectiveCritStats(state);
+    const projGearshiftCrit = clamp(sanitizeFinite(gearshiftBonusCrit, 0, 0, 1), 0, 1);
+    const baseCrit = clamp(critStatsScratch.critChance + projGearshiftCrit, 0, 1);
+    let farCritCondChance: number;
+    if (em?.hasTerminalExecution === true) {
+      const effBaseCrit = baseCrit * 0.5;
+      const remainingBonus = Math.max(0, 0.5 - effBaseCrit);
+      const effFarBonus = Math.min(remainingBonus, projTickModsScratch.longRangeFarCritBonus * 0.5);
+      farCritCondChance =
+        effBaseCrit >= 1 ? 0 : clamp(effFarBonus / (1 - effBaseCrit), 0, 1);
+    } else {
+      farCritCondChance =
+        baseCrit >= 1
+          ? 0
+          : clamp(projTickModsScratch.longRangeFarCritBonus / (1 - baseCrit), 0, 1);
+    }
+    if (farCritCondChance > 0 && nextFloat(state) < farCritCondChance) {
+      crit = true;
+      appliedCritMult = critStatsScratch.critMultiplier;
+      dmg *= appliedCritMult;
     }
   }
 
   if (em?.hasTerminalExecution === true && !isRicochetShot && isTerminalHit) {
     dmg *= sanitizeFinite(em.terminalDamageMult ?? 1.35, 1.35, 0.1, 10);
-    if (em.terminalGuaranteedCrit !== false && !crit && em.hasCapacitorStrike !== true && !(em.hasWeldDroneBay === true && (em.weldCritChanceOverride ?? 0) <= 0)) {
+    if (em.terminalGuaranteedCrit !== false && !crit && !critZeroedOnImpact) {
       fillEffectiveCritStats(state);
       crit = true;
       appliedCritMult = critStatsScratch.critMultiplier;
@@ -10541,6 +10760,7 @@ function resolveProjectileImpact(
   projHitOutcomeScratch.rawDamage = dmg;
   projHitOutcomeScratch.isCrit = crit;
   projHitOutcomeScratch.critMultApplied = crit ? softCapCritMult : 1;
+  projHitOutcomeScratch.coldBoreEffectiveDirectMult = effectiveColdBoreDirectOnHit;
 }
 
 function applyProjectileHitDamage(
@@ -10561,6 +10781,7 @@ function applyProjectileHitDamage(
   coldBoreShieldDamageMult?: number,
   oddShieldDamageMult?: number,
   cumulativePiercedCount?: number,
+  coldBoreArmorShredBaked?: number,
 ): void {
   const app = damageAppScratch[0]!;
   app.rawDamage = projHitOutcomeScratch.rawDamage;
@@ -10584,6 +10805,12 @@ function applyProjectileHitDamage(
     projHitOutcomeScratch.isCrit && projHitOutcomeScratch.critMultApplied > 1
       ? projHitOutcomeScratch.critMultApplied
       : undefined;
+  app.coldBoreArmorShredBaked =
+    coldBoreArmorShredBaked !== undefined &&
+    Number.isFinite(coldBoreArmorShredBaked) &&
+    coldBoreArmorShredBaked > 0
+      ? coldBoreArmorShredBaked
+      : undefined;
   let effColdShieldMult =
     coldBoreShieldDamageMult !== undefined &&
     Number.isFinite(coldBoreShieldDamageMult) &&
@@ -10596,16 +10823,11 @@ function applyProjectileHitDamage(
     oddShieldDamageMult > 1
       ? sanitizeFinite(oddShieldDamageMult, 1, 1, 1.6)
       : 1;
+  const effectiveDirectOnHit = projHitOutcomeScratch.coldBoreEffectiveDirectMult;
   if (
     (effColdShieldMult > 1 || effOddShieldMult > 1) &&
-    killingProjectile !== undefined &&
-    killingProjectile.coldBoreJointDirectMult !== undefined &&
-    Number.isFinite(killingProjectile.coldBoreJointDirectMult) &&
-    killingProjectile.coldBoreJointDirectMult > 0 &&
-    state.expansionMods?.hasChokeBoreSabot === true &&
-    isRicochetShot !== true &&
-    killingProjectile.bouncedCount === 0 &&
-    piercedCount >= 1
+    effectiveDirectOnHit > 0 &&
+    isRicochetShot !== true
   ) {
     const rawSoloColdShield = sanitizeFinite(
       state.cardMods.coldBoreColdShieldDamageMult ?? 1,
@@ -10614,61 +10836,39 @@ function applyProjectileHitDamage(
       1.6,
     );
     if (effColdShieldMult > 1 || (effOddShieldMult > 1 && rawSoloColdShield > 1)) {
-      const emChoke = state.expansionMods;
-      const chokeMaxStacks = Math.max(
-        0,
-        Math.trunc(sanitizeFinite(emChoke.chokeBorePierceDamageMaxStacks ?? 2, 2, 0, 20)),
+      const soloColdDirect = sanitizeFinite(state.cardMods.coldBoreColdDamageMult, 1, 0, 100);
+      const soloColdTotalShieldMult = soloColdDirect * rawSoloColdShield;
+      const jointTotalShieldCap = Math.max(
+        MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+        soloColdTotalShieldMult,
       );
-      const chokePerStack = clamp(
-        sanitizeFinite(emChoke.chokeBorePierceDamageBonusPerStack ?? 0.15, 0.15, 0, 5),
-        0,
-        5,
-      );
-      const rawChokeMult = 1 + Math.min(chokeMaxStacks, piercedCount) * chokePerStack;
-      if (rawChokeMult > 1) {
-        const bakedColdDirect = sanitizeFinite(killingProjectile.coldBoreJointDirectMult, 1, 0, 100);
-        const soloColdDirect = sanitizeFinite(state.cardMods.coldBoreColdDamageMult, 1, 0, 100);
-        const directCap = Math.max(
-          MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
-          bakedColdDirect,
-          soloColdDirect,
-          rawChokeMult,
-        );
-        const effectiveDirectOnPierce = Math.min(bakedColdDirect * rawChokeMult, directCap);
-        const soloColdTotalShieldMult = soloColdDirect * rawSoloColdShield;
-        const jointTotalShieldCap = Math.max(
-          MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+      if (
+        effColdShieldMult > 1 &&
+        effectiveDirectOnHit * effColdShieldMult > jointTotalShieldCap
+      ) {
+        effColdShieldMult = clamp(jointTotalShieldCap / effectiveDirectOnHit, 1, 1.6);
+      }
+      if (effOddShieldMult > 1 && (rawSoloColdShield > 1 || effColdShieldMult > 1)) {
+        const polarityOddDmgMult = sanitizeFinite(state.cardMods.oddDamageMult, 1, 0, 100);
+        const tripleTotalShieldCap = Math.max(
+          MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
           soloColdTotalShieldMult,
         );
+        const effTripleDmgMult = effectiveDirectOnHit * polarityOddDmgMult;
+        const currentCardShieldMult = Math.min(
+          MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+          effColdShieldMult * effOddShieldMult,
+        );
         if (
-          effColdShieldMult > 1 &&
-          effectiveDirectOnPierce > 0 &&
-          effectiveDirectOnPierce * effColdShieldMult > jointTotalShieldCap
+          effTripleDmgMult > 0 &&
+          effTripleDmgMult * currentCardShieldMult > tripleTotalShieldCap
         ) {
-          effColdShieldMult = clamp(jointTotalShieldCap / effectiveDirectOnPierce, 1, 1.6);
-        }
-        if (effOddShieldMult > 1 && (rawSoloColdShield > 1 || effColdShieldMult > 1)) {
-          const polarityOddDmgMult = sanitizeFinite(state.cardMods.oddDamageMult, 1, 0, 100);
-          const tripleTotalShieldCap = Math.max(
-            MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
-            soloColdTotalShieldMult,
-          );
-          const effTripleDmgMult = effectiveDirectOnPierce * polarityOddDmgMult;
-          const currentCardShieldMult = Math.min(
-            MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
-            effColdShieldMult * effOddShieldMult,
-          );
-          if (
-            effTripleDmgMult > 0 &&
-            effTripleDmgMult * currentCardShieldMult > tripleTotalShieldCap
-          ) {
-            const targetCardShieldMult = tripleTotalShieldCap / effTripleDmgMult;
-            if (targetCardShieldMult >= effOddShieldMult) {
-              effColdShieldMult = clamp(targetCardShieldMult / effOddShieldMult, 1, 1.6);
-            } else {
-              effColdShieldMult = 1;
-              effOddShieldMult = clamp(targetCardShieldMult, 1, 1.6);
-            }
+          const targetCardShieldMult = tripleTotalShieldCap / effTripleDmgMult;
+          if (targetCardShieldMult >= effOddShieldMult) {
+            effColdShieldMult = clamp(targetCardShieldMult / effOddShieldMult, 1, 1.6);
+          } else {
+            effColdShieldMult = 1;
+            effOddShieldMult = clamp(targetCardShieldMult, 1, 1.6);
           }
         }
       }
@@ -11477,6 +11677,7 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
     projHitOutcomeScratch.rawDamage = 0;
     projHitOutcomeScratch.isCrit = false;
     projHitOutcomeScratch.critMultApplied = 1;
+    projHitOutcomeScratch.coldBoreEffectiveDirectMult = 0;
     projHitAppliedScratch.appliedDamage = 0;
     projHitAppliedScratch.clampedOrBlocked = false;
     projHitAppliedScratch.effectiveArmorShred = 0;
@@ -11663,6 +11864,48 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         }
       }
       let anyPositiveMortarFilamentHit = false;
+      // [R94-3] Single-hit #19 primed crit on delayed_mortar applies ONLY to the closest
+      // primary target in the blast radius (tie-broken by lowest asher.id).
+      const pendingMortarPrimedMult =
+        !isMortarRicochetShot &&
+        proj.offspringPrimedCritMult !== undefined &&
+        Number.isFinite(proj.offspringPrimedCritMult) &&
+        proj.offspringPrimedCritMult > 0
+          ? Math.max(1, proj.offspringPrimedCritMult)
+          : 0;
+      let mortarPrimedTargetId = -1;
+      if (pendingMortarPrimedMult > 0 && blastTargetsScratch.length > 0) {
+        let bestPrimedDistSq = Number.POSITIVE_INFINITY;
+        for (let m = 0; m < blastTargetsScratch.length; m += 1) {
+          const cand = blastTargetsScratch[m]!;
+          if (cand.hp <= 0 || isAsherProtectedFromDamage(cand, state.tick)) {
+            continue;
+          }
+          const cdx = cand.x - tx;
+          const cdy = cand.y - ty;
+          const cDistSq = cdx * cdx + cdy * cdy;
+          const cReach = blastR + cand.radius;
+          if (cDistSq > cReach * cReach + 1e-6) {
+            continue;
+          }
+          if (
+            cDistSq < bestPrimedDistSq ||
+            (cDistSq === bestPrimedDistSq &&
+              (mortarPrimedTargetId < 0 || cand.id < mortarPrimedTargetId))
+          ) {
+            bestPrimedDistSq = cDistSq;
+            mortarPrimedTargetId = cand.id;
+          }
+        }
+        proj.offspringPrimedCritMult = undefined;
+      }
+      const mortarBakedColdDirect =
+        !isMortarRicochetShot &&
+        proj.coldBoreJointDirectMult !== undefined &&
+        Number.isFinite(proj.coldBoreJointDirectMult) &&
+        proj.coldBoreJointDirectMult > 0
+          ? proj.coldBoreJointDirectMult
+          : 0;
 
       for (let m = 0; m < blastTargetsScratch.length; m += 1) {
         const asher = blastTargetsScratch[m]!;
@@ -11689,6 +11932,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
 
         const isMortarRicochet = isMortarRicochetShot;
         const isMortarHighThrottle = proj.isHighThrottleShot === true;
+        const mortarHitPrimedMult =
+          asher.id === mortarPrimedTargetId ? pendingMortarPrimedMult : 0;
         resolveProjectileImpact(
           state,
           asher,
@@ -11708,6 +11953,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           proj.critMultApplied,
           trackMortarFilament ? mortarTwinBeamCheckX : undefined,
           trackMortarFilament ? mortarTwinBeamCheckY : undefined,
+          mortarHitPrimedMult,
+          mortarBakedColdDirect,
+          undefined,
         );
         const blastAngle = distSq > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
         const wasAnchoredBeforeHit = (asher.arcAnchorTicksLeft ?? 0) > 0;
@@ -11732,6 +11980,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           undefined,
           proj.coldBoreShieldDamageMult,
           proj.oddShieldDamageMult,
+          undefined,
+          proj.coldBoreArmorShredBaked,
         );
         if (
           trackMortarFilament &&
@@ -11885,18 +12135,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           );
           const childId = state.nextEntityId;
           state.nextEntityId += 1;
-          const mortarPrimedMult =
-            proj.offspringPrimedCritMult !== undefined &&
-            Number.isFinite(proj.offspringPrimedCritMult) &&
-            proj.offspringPrimedCritMult > 0
-              ? Math.max(1, proj.offspringPrimedCritMult)
-              : 0;
-          const mortarChildBase =
-            mortarPrimedMult > 0
-              ? sanitizeFinite(proj.baseDamage, proj.damage, 0) / mortarPrimedMult
-              : sanitizeFinite(proj.baseDamage, proj.damage, 0);
+          const mortarChildBase = sanitizeFinite(proj.baseDamage, proj.damage, 0);
           const childDamage = mortarChildBase * ricochetBouncedMult;
-          const mortarChildIsCrit = mortarPrimedMult > 0 ? false : proj.isCrit;
+          const mortarChildIsCrit = proj.isCrit;
           const childProj: Projectile = {
             id: childId,
             weaponId: proj.weaponId,
@@ -12064,7 +12305,14 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               const priorHitCount = proj.hitIds.length;
               const piercedSoFar = proj.piercedCount;
               const hitRawDamage =
-                proj.damage * computePierceAndBankshotMult(state, proj, piercedSoFar, false);
+                proj.damage *
+                computePierceAndBankshotMult(
+                  state,
+                  proj,
+                  piercedSoFar,
+                  false,
+                  coldBorePierceCapScratch,
+                );
               proj.hitIds.push(asher.id);
               const wasAnchoredBeforeHit = (asher.arcAnchorTicksLeft ?? 0) > 0;
               const emberChargesBeforeHit = Math.max(0, Math.trunc(asher.emberChargeCount ?? 0));
@@ -12081,6 +12329,16 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 canProjectileTriggerTerminalExecution(proj);
               if (isBladeOutTerminal) {
                 recordProjectileTerminalExecution(proj);
+              }
+              const bladeOutPrimedMult =
+                !isBladeRicochet &&
+                proj.offspringPrimedCritMult !== undefined &&
+                Number.isFinite(proj.offspringPrimedCritMult) &&
+                proj.offspringPrimedCritMult > 0
+                  ? Math.max(1, proj.offspringPrimedCritMult)
+                  : 0;
+              if (bladeOutPrimedMult > 0) {
+                proj.offspringPrimedCritMult = undefined;
               }
               resolveProjectileImpact(
                 state,
@@ -12099,6 +12357,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 isBladeOutTerminal,
                 proj.gearshiftBonusCrit ?? 0,
                 proj.critMultApplied,
+                undefined,
+                undefined,
+                bladeOutPrimedMult,
+                isBladeRicochet ? 0 : (proj.coldBoreJointDirectMult ?? 0),
+                coldBorePierceCapScratch,
               );
               const shieldBeforeHit = asher.shield;
               const shieldBlockedPierce = shouldShieldBlockPierce(asher, shieldBeforeHit);
@@ -12122,6 +12385,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 proj,
                 proj.coldBoreShieldDamageMult,
                 proj.oddShieldDamageMult,
+                undefined,
+                proj.coldBoreArmorShredBaked,
               );
               const canRefundBladeOutKillPierce =
                 !shieldBlockedPierce &&
@@ -12192,18 +12457,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 if (ricochetVel !== null) {
                   const childId = state.nextEntityId;
                   state.nextEntityId += 1;
-                  const bladeOutPrimedMult =
-                    proj.offspringPrimedCritMult !== undefined &&
-                    Number.isFinite(proj.offspringPrimedCritMult) &&
-                    proj.offspringPrimedCritMult > 0
-                      ? Math.max(1, proj.offspringPrimedCritMult)
-                      : 0;
-                  const bladeOutChildBase =
-                    bladeOutPrimedMult > 0
-                      ? sanitizeFinite(proj.baseDamage, proj.damage, 0) / bladeOutPrimedMult
-                      : sanitizeFinite(proj.baseDamage, proj.damage, 0);
+                  const bladeOutChildBase = sanitizeFinite(proj.baseDamage, proj.damage, 0);
                   const childDamage = bladeOutChildBase * ricochetBouncedMult;
-                  const bladeOutChildIsCrit = bladeOutPrimedMult > 0 ? false : proj.isCrit;
+                  const bladeOutChildIsCrit = proj.isCrit;
                   const childTarget = ricochetVel.target;
                   const childSpeed = Math.hypot(ricochetVel.vx, ricochetVel.vy);
                   const childProj: Projectile = {
@@ -12502,7 +12758,14 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             const priorHitCount = proj.hitIds.length;
             const piercedSoFar = proj.piercedCount;
             const hitRawDamage =
-              proj.damage * computePierceAndBankshotMult(state, proj, piercedSoFar, false);
+              proj.damage *
+              computePierceAndBankshotMult(
+                state,
+                proj,
+                piercedSoFar,
+                false,
+                coldBorePierceCapScratch,
+              );
             proj.hitIds.push(asher.id);
             const wasAnchoredBeforeHit = (asher.arcAnchorTicksLeft ?? 0) > 0;
             const emberChargesBeforeHit = Math.max(0, Math.trunc(asher.emberChargeCount ?? 0));
@@ -12515,6 +12778,16 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               canProjectileTriggerTerminalExecution(proj);
             if (isHoverTerminal) {
               recordProjectileTerminalExecution(proj);
+            }
+            const hoverPrimedMult =
+              !isHoverRicochet &&
+              proj.offspringPrimedCritMult !== undefined &&
+              Number.isFinite(proj.offspringPrimedCritMult) &&
+              proj.offspringPrimedCritMult > 0
+                ? Math.max(1, proj.offspringPrimedCritMult)
+                : 0;
+            if (hoverPrimedMult > 0) {
+              proj.offspringPrimedCritMult = undefined;
             }
             resolveProjectileImpact(
               state,
@@ -12533,6 +12806,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               isHoverTerminal,
               proj.gearshiftBonusCrit ?? 0,
               proj.critMultApplied,
+              undefined,
+              undefined,
+              hoverPrimedMult,
+              isHoverRicochet ? 0 : (proj.coldBoreJointDirectMult ?? 0),
+              coldBorePierceCapScratch,
             );
             const sliceAngle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
             const shieldBeforeHit = asher.shield;
@@ -12557,6 +12835,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               proj,
               proj.coldBoreShieldDamageMult,
               proj.oddShieldDamageMult,
+              undefined,
+              proj.coldBoreArmorShredBaked,
             );
             const canRefundHoverKillPierce =
               !shieldBlockedPierce &&
@@ -12728,7 +13008,14 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               const priorHitCount = proj.hitIds.length;
               const piercedSoFar = proj.piercedCount;
               const hitRawDamage =
-                proj.damage * computePierceAndBankshotMult(state, proj, piercedSoFar, false);
+                proj.damage *
+                computePierceAndBankshotMult(
+                  state,
+                  proj,
+                  piercedSoFar,
+                  false,
+                  coldBorePierceCapScratch,
+                );
               proj.hitIds.push(asher.id);
               const wasAnchoredBeforeHit = (asher.arcAnchorTicksLeft ?? 0) > 0;
               const emberChargesBeforeHit = Math.max(0, Math.trunc(asher.emberChargeCount ?? 0));
@@ -12745,6 +13032,16 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 canProjectileTriggerTerminalExecution(proj);
               if (isBladeRetTerminal) {
                 recordProjectileTerminalExecution(proj);
+              }
+              const bladeRetPrimedMult =
+                !isBladeRicochet &&
+                proj.offspringPrimedCritMult !== undefined &&
+                Number.isFinite(proj.offspringPrimedCritMult) &&
+                proj.offspringPrimedCritMult > 0
+                  ? Math.max(1, proj.offspringPrimedCritMult)
+                  : 0;
+              if (bladeRetPrimedMult > 0) {
+                proj.offspringPrimedCritMult = undefined;
               }
               resolveProjectileImpact(
                 state,
@@ -12763,6 +13060,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 isBladeRetTerminal,
                 proj.gearshiftBonusCrit ?? 0,
                 proj.critMultApplied,
+                undefined,
+                undefined,
+                bladeRetPrimedMult,
+                isBladeRicochet ? 0 : (proj.coldBoreJointDirectMult ?? 0),
+                coldBorePierceCapScratch,
               );
               const preHitX = asher.x;
               const preHitY = asher.y;
@@ -12785,6 +13087,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 proj,
                 proj.coldBoreShieldDamageMult,
                 proj.oddShieldDamageMult,
+                undefined,
+                proj.coldBoreArmorShredBaked,
               );
               // Preserve canonical tidereel behind-shield return-leg flanking pierce (do NOT zero proj.pierceLeft),
               // blocking #33+#31 extra pierce refund ONLY when the tower shield remains unbroken (asher.shield > 0).
@@ -12855,18 +13159,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 if (ricochetVel !== null) {
                   const childId = state.nextEntityId;
                   state.nextEntityId += 1;
-                  const bladeOutPrimedMult =
-                    proj.offspringPrimedCritMult !== undefined &&
-                    Number.isFinite(proj.offspringPrimedCritMult) &&
-                    proj.offspringPrimedCritMult > 0
-                      ? Math.max(1, proj.offspringPrimedCritMult)
-                      : 0;
-                  const bladeOutChildBase =
-                    bladeOutPrimedMult > 0
-                      ? sanitizeFinite(proj.baseDamage, proj.damage, 0) / bladeOutPrimedMult
-                      : sanitizeFinite(proj.baseDamage, proj.damage, 0);
+                  const bladeOutChildBase = sanitizeFinite(proj.baseDamage, proj.damage, 0);
                   const childDamage = bladeOutChildBase * ricochetBouncedMult;
-                  const bladeOutChildIsCrit = bladeOutPrimedMult > 0 ? false : proj.isCrit;
+                  const bladeOutChildIsCrit = proj.isCrit;
                   const childTarget = ricochetVel.target;
                   const childSpeed = Math.hypot(ricochetVel.vx, ricochetVel.vy);
                   const childProj: Projectile = {
@@ -13087,7 +13382,13 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
 
         const piercedSoFar = proj.piercedCount;
         const cumulativePiercedSoFar = getCumulativePiercedCount(proj);
-        hitRawDamage *= computePierceAndBankshotMult(state, proj, piercedSoFar, true);
+        hitRawDamage *= computePierceAndBankshotMult(
+          state,
+          proj,
+          piercedSoFar,
+          true,
+          coldBorePierceCapScratch,
+        );
         proj.hitIds.push(asher.id);
 
         const isLinearRicochet = proj.isRicochetShot === true || proj.bouncedCount > 0;
@@ -13112,8 +13413,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           projTickModsScratch.longRangeFarPierceBonus > 0 &&
           proj.farPierceGranted !== true
         ) {
-          const distRoad =
-            Math.hypot(asher.x - state.turret.x, asher.y - state.turret.y) / ROAD_TO_WORLD_SCALE;
+          const fpDx = asher.x - state.turret.x;
+          const fpDy = asher.y - state.turret.y;
+          const distRoad = Math.sqrt(fpDx * fpDx + fpDy * fpDy) / ROAD_TO_WORLD_SCALE;
           if (distRoad > projTickModsScratch.longRangeFarThreshold) {
             if (!hasTerminalExec) {
               proj.pierceLeft += projTickModsScratch.longRangeFarPierceBonus;
@@ -13129,8 +13431,19 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           projHitOutcomeScratch.rawDamage = hitRawDamage;
           projHitOutcomeScratch.isCrit = false;
           projHitOutcomeScratch.critMultApplied = 1;
+          projHitOutcomeScratch.coldBoreEffectiveDirectMult = 0;
           hitArmorShred = clamp(sanitizeFinite(proj.armorShredBonus ?? 0, 0, 0, 1), 0, 1);
         } else {
+          const linearHitPrimedMult =
+            !isLinearRicochet &&
+            proj.offspringPrimedCritMult !== undefined &&
+            Number.isFinite(proj.offspringPrimedCritMult) &&
+            proj.offspringPrimedCritMult > 0
+              ? Math.max(1, proj.offspringPrimedCritMult)
+              : 0;
+          if (linearHitPrimedMult > 0) {
+            proj.offspringPrimedCritMult = undefined;
+          }
           resolveProjectileImpact(
             state,
             asher,
@@ -13148,6 +13461,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             isLinearTerminal,
             proj.gearshiftBonusCrit ?? 0,
             proj.critMultApplied,
+            undefined,
+            undefined,
+            linearHitPrimedMult,
+            isLinearRicochet ? 0 : (proj.coldBoreJointDirectMult ?? 0),
+            coldBorePierceCapScratch,
           );
           const rampShred =
             piercedSoFar > 0 &&
@@ -13194,6 +13512,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           isDeployableShot ? undefined : proj.coldBoreShieldDamageMult,
           isDeployableShot ? undefined : proj.oddShieldDamageMult,
           cumulativePiercedSoFar,
+          isDeployableShot ? undefined : proj.coldBoreArmorShredBaked,
         );
         const willGrantTerminalFarPierce =
           hasTerminalExec &&
@@ -13278,19 +13597,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             if (ricochetVel !== null) {
               const childId = state.nextEntityId;
               state.nextEntityId += 1;
-              const linearPrimedMult =
-                proj.offspringPrimedCritMult !== undefined &&
-                Number.isFinite(proj.offspringPrimedCritMult) &&
-                proj.offspringPrimedCritMult > 0
-                  ? Math.max(1, proj.offspringPrimedCritMult)
-                  : 0;
-              const linearUnprimedBase =
-                linearPrimedMult > 0
-                  ? sanitizeFinite(proj.baseDamage, proj.damage, 0) / linearPrimedMult
-                  : sanitizeFinite(proj.baseDamage, proj.damage, 0);
-              const childBase = linearUnprimedBase * distMult;
+              const childBase = sanitizeFinite(proj.baseDamage, proj.damage, 0) * distMult;
               const childDamage = childBase * ricochetBouncedMult;
-              const linearChildIsCrit = linearPrimedMult > 0 ? false : proj.isCrit;
+              const linearChildIsCrit = proj.isCrit;
               const childTarget = ricochetVel.target;
               const childSpeed = Math.hypot(ricochetVel.vx, ricochetVel.vy);
               const bankedShredToStrip =
@@ -13447,20 +13756,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             proj.fissionExemptUntilTick = undefined;
             proj.ricochetTargetId = bounceTarget.id;
             proj.coldBoreJointDirectMult = undefined;
-            if (
-              proj.offspringPrimedCritMult !== undefined &&
-              Number.isFinite(proj.offspringPrimedCritMult) &&
-              proj.offspringPrimedCritMult > 0
-            ) {
-              const inPlacePrimedMult = Math.max(1, proj.offspringPrimedCritMult);
-              proj.baseDamage =
-                (sanitizeFinite(proj.baseDamage, proj.damage, 0) / inPlacePrimedMult) * distMult;
-              proj.isCrit = false;
-              proj.critMultApplied = undefined;
-              proj.offspringPrimedCritMult = undefined;
-            } else {
-              proj.baseDamage = sanitizeFinite(proj.baseDamage, proj.damage, 0) * distMult;
-            }
+            proj.coldBoreArmorShredBaked = undefined;
+            proj.offspringPrimedCritMult = undefined;
+            proj.baseDamage = sanitizeFinite(proj.baseDamage, proj.damage, 0) * distMult;
             proj.damage = proj.baseDamage * ricochetBouncedMult;
             proj.maxRange = undefined;
             proj.optimalRangeMax = undefined;
@@ -23221,9 +23519,32 @@ function consumeDeferredHeatRefundsInAsherStep(state: SimState, rawHeatAdd: numb
     return 0;
   }
   const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
+  const maxHeat = sanitizeFinite(
+    state.turret.spec.maxHeat,
+    DEFAULT_TURRET_SPEC.maxHeat,
+    0,
+    1_000_000,
+  );
+  // [R94-1] Gate deferred #15 and #02 heat refunds against #07 cold-bore floor so same-tick
+  // flares cannot drop resulting heat into or vent inside the cold-bore band.
+  const coldFloorHeat = resolveColdBoreHeatFloor(
+    state.cardMods.coldBoreColdThreshold,
+    maxHeat,
+  );
   if (pendingHeatRefundRemainderScratch > 0) {
-    const requested = Math.min(netHeat, pendingHeatRefundRemainderScratch);
-    const used = clampExpansionHeatRefund(state, requested, curHeat + netHeat);
+    const maxDeferredForColdFloor =
+      coldFloorHeat > 0
+        ? Math.max(0, curHeat + netHeat - coldFloorHeat)
+        : Number.POSITIVE_INFINITY;
+    const requested = Math.min(
+      netHeat,
+      pendingHeatRefundRemainderScratch,
+      maxDeferredForColdFloor,
+    );
+    const used =
+      requested > 0
+        ? clampExpansionHeatRefund(state, requested, curHeat + netHeat)
+        : 0;
     if (used > 0) {
       netHeat = Math.max(0, netHeat - used);
       pendingHeatRefundRemainderScratch = Math.max(0, pendingHeatRefundRemainderScratch - used);
@@ -23240,8 +23561,15 @@ function consumeDeferredHeatRefundsInAsherStep(state: SimState, rawHeatAdd: numb
       pendingUntriggeredHeatRefundScratch = 0;
       pendingUntriggeredSalvoCooldownTicksScratch = 0;
     } else {
-      const requested = Math.min(netHeat, available);
-      const used = clampExpansionHeatRefund(state, requested, curHeat + netHeat);
+      const maxDeferredForColdFloor =
+        coldFloorHeat > 0
+          ? Math.max(0, curHeat + netHeat - coldFloorHeat)
+          : Number.POSITIVE_INFINITY;
+      const requested = Math.min(netHeat, available, maxDeferredForColdFloor);
+      const used =
+        requested > 0
+          ? clampExpansionHeatRefund(state, requested, curHeat + netHeat)
+          : 0;
       if (used > 0) {
         pendingUntriggeredHeatRefundScratch = 0;
         pendingUntriggeredSalvoCooldownTicksScratch = 0;
@@ -23257,12 +23585,6 @@ function consumeDeferredHeatRefundsInAsherStep(state: SimState, rawHeatAdd: numb
     }
   }
   if (netHeat > 0 && !state.turret.overheated && pendingKillVentRemainderScratch > 0) {
-    const maxHeat = sanitizeFinite(
-      state.turret.spec.maxHeat,
-      DEFAULT_TURRET_SPEC.maxHeat,
-      0,
-      1_000_000,
-    );
     if (maxHeat > 0) {
       const maxPerSec = sanitizeFinite(
         state.cardMods.killHeatRefundMaxPerSec,
@@ -23274,10 +23596,6 @@ function consumeDeferredHeatRefundsInAsherStep(state: SimState, rawHeatAdd: numb
         maxPerSec > 0
           ? sanitizeFinite(state.cardMods.killHeatRefundBudget, 0, 0, maxPerSec)
           : Number.POSITIVE_INFINITY;
-      const coldFloorHeat = resolveColdBoreHeatFloor(
-        state.cardMods.coldBoreColdThreshold,
-        maxHeat,
-      );
       const maxDeferredForColdFloor =
         coldFloorHeat > 0
           ? Math.max(0, curHeat + netHeat - coldFloorHeat)
@@ -23575,6 +23893,7 @@ function applyCounterSalvoImpact(
   app.critMultApplied = undefined;
   app.coldBoreShieldDamageMult = undefined;
   app.oddShieldDamageMult = undefined;
+  app.coldBoreArmorShredBaked = undefined;
   applyDamageToAsher(state, hitTarget, app, events);
 
   if (
@@ -23676,18 +23995,37 @@ function triggerHitCounterSalvoBody(
 
   if (wasNotOverheated && heatRefund > 0) {
     const curHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
+    const maxHeat = sanitizeFinite(
+      spec.maxHeat,
+      DEFAULT_TURRET_SPEC.maxHeat,
+      0,
+      1_000_000,
+    );
     const redlinePreHeat =
       deferKillVentInAsherStep && pendingIncomingHeatInAsherStep > 0
         ? curHeat + pendingIncomingHeatInAsherStep
         : undefined;
     if (!isRedlineGovernorCoolingLocked(state, redlinePreHeat)) {
-      const allowedRefund = clampExpansionHeatRefund(state, heatRefund, curHeat, redlinePreHeat);
+      // [R94-1] Gate immediate #15 heat refund against #07 cold-bore floor (preserving
+      // unspentHeatRefund only for same-tick flares that push above cold-bore).
+      const coldFloorHeat = resolveColdBoreHeatFloor(cm.coldBoreColdThreshold, maxHeat);
       const cryoFloor = resolveCryoInversionHeatFloor(state);
+      const minFloor = Math.max(coldFloorHeat, cryoFloor);
+      const cappedForCold =
+        coldFloorHeat > 0
+          ? curHeat <= coldFloorHeat
+            ? 0
+            : Math.min(heatRefund, Math.max(0, curHeat - coldFloorHeat))
+          : heatRefund;
+      const allowedRefund =
+        cappedForCold > 0
+          ? clampExpansionHeatRefund(state, cappedForCold, curHeat, redlinePreHeat)
+          : 0;
       const nextHeat =
-        cryoFloor > 0
-          ? curHeat <= cryoFloor
+        minFloor > 0
+          ? curHeat <= minFloor
             ? curHeat
-            : Math.max(cryoFloor, curHeat - allowedRefund)
+            : Math.min(curHeat, Math.max(minFloor, curHeat - allowedRefund))
           : Math.max(0, curHeat - allowedRefund);
       const appliedRefund = Math.max(0, curHeat - nextHeat);
       unspentHeatRefund = Math.max(0, heatRefund - appliedRefund);

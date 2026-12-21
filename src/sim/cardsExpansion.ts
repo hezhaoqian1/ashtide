@@ -3605,11 +3605,31 @@ export function onThrottleChangeExpansion(
           Math.min(maxVent, Math.max(minVent, Math.max(0, curHeat - maxHeat * 0.45) * 0.72)),
         ),
       );
+      const coldFloorHeat = resolveColdBoreHeatFloor(
+        state.cardMods.coldBoreColdThreshold,
+        maxHeat,
+      );
+      const cryoFloor = resolveCryoInversionHeatFloor(state);
+      const minFloor = Math.max(coldFloorHeat, cryoFloor);
+      const cappedForCold =
+        coldFloorHeat > 0
+          ? curHeat <= coldFloorHeat
+            ? 0
+            : Math.min(rawVentedHeat, Math.max(0, curHeat - coldFloorHeat))
+          : rawVentedHeat;
+      const expandedVentedHeat =
+        cappedForCold > 0 ? clampExpansionHeatRefund(state, cappedForCold) : 0;
+      const nextHeat =
+        expandedVentedHeat > 0
+          ? minFloor > 0
+            ? Math.min(curHeat, Math.max(minFloor, round4(curHeat - expandedVentedHeat)))
+            : Math.max(0, round4(curHeat - expandedVentedHeat))
+          : curHeat;
       const ventedHeat =
-        rawVentedHeat > 0 ? clampExpansionHeatRefund(state, rawVentedHeat) : 0;
-      // [R93-1] When #22 Redline Governor or #26 Cryo Inversion locks cooling to 0,
-      // skip triggering #23 completely so it never consumes 4.8s CD, applies 0.7s recovery tax,
-      // disarms #16 ventBarrierArmed, or fires a zero-vent weak cone.
+        minFloor > 0 ? round4(Math.max(0, curHeat - nextHeat)) : expandedVentedHeat;
+      // [R93-1 & R94-1] When #22 Redline Governor, #26 Cryo Inversion, or #07 cold-bore floor
+      // locks cooling to 0, skip triggering #23 completely so it never consumes 4.8s CD,
+      // applies 0.7s recovery tax, disarms #16 ventBarrierArmed, or fires a zero-vent weak cone.
       if (rawVentedHeat > 0 && ventedHeat <= 0) {
         return gearshiftTriggered;
       }
@@ -3640,11 +3660,7 @@ export function onThrottleChangeExpansion(
       // Disarm #16 passive vent barrier so instant quench dump cannot complete passive +62 shield loop
       state.cardMods.ventBarrierArmed = false;
       if (ventedHeat > 0) {
-        const cryoFloor = resolveCryoInversionHeatFloor(state);
-        turret.heat =
-          cryoFloor > 0
-            ? Math.min(curHeat, Math.max(cryoFloor, round4(curHeat - ventedHeat)))
-            : Math.max(0, round4(curHeat - ventedHeat));
+        turret.heat = nextHeat;
       }
 
       const rangePx =
@@ -5130,17 +5146,30 @@ export function getCumulativePiercedCount(proj: Projectile | undefined): number 
   return total > seg ? total : seg;
 }
 
+export interface ColdBorePierceCapInfo {
+  skewerMult: number;
+  chokeMult: number;
+  appliedJointMult: number;
+}
+
 /**
  * Computes combined damage multiplier for #28 Skewer Rupture (merged additively with
- * projectile native pierceDamageRamp and hard-capped at totalPierceRampHardCap = 2.75x)
- * and #29 Guardrail Bankshot (unbanked 0.72x / banked 1.01x).
+ * projectile native pierceDamageRamp and hard-capped at totalPierceRampHardCap = 2.75x),
+ * #29 Guardrail Bankshot (unbanked 0.72x / banked 1.01x), and #32 Choke-Bore Sabot,
+ * routing #07 cold-bore joint caps cleanly across #28/#32 without altering native ramp.
  */
 export function computePierceAndBankshotMult(
   state: SimState,
   proj: Projectile,
   piercedSoFar: number,
   isLinearBallistic: boolean,
+  outColdBoreInfo?: ColdBorePierceCapInfo,
 ): number {
+  if (outColdBoreInfo !== undefined) {
+    outColdBoreInfo.skewerMult = 1;
+    outColdBoreInfo.chokeMult = 1;
+    outColdBoreInfo.appliedJointMult = 0;
+  }
   if (proj.isDeployableShot === true) {
     return 1;
   }
@@ -5151,7 +5180,11 @@ export function computePierceAndBankshotMult(
       ? proj.pierceDamageRamp
       : 0;
   const nativeCappedN = Math.min(piercedSoFar, ASHLANCE_NATIVE_RAMP_MAX_STACKS);
+  const nativeMult = 1 + nativeCappedN * nativeRamp;
   let mult = 1;
+  let skewerActiveOnPierce = false;
+  let skewerMergedMult = 1;
+  let skewerCardBoost = 1;
 
   if (
     em !== undefined &&
@@ -5175,10 +5208,13 @@ export function computePierceAndBankshotMult(
       const rawHardCap = sanitizeFinite(em.skewerTotalPierceRampHardCap, 2.75, 0, 100);
       const hardCap = rawHardCap > 0 ? rawHardCap : 2.75;
       // Merge additively with ashlance native pierceDamageRamp and clamp <= totalPierceRampHardCap (2.75x)
-      mult *= Math.min(1 + nativeCappedN * nativeRamp + cappedN * perPierce, hardCap);
+      skewerActiveOnPierce = true;
+      skewerMergedMult = Math.min(nativeMult + cappedN * perPierce, hardCap);
+      skewerCardBoost =
+        nativeMult > 0 && skewerMergedMult > nativeMult ? skewerMergedMult / nativeMult : 1;
     }
   } else if (nativeRamp > 0) {
-    mult *= 1 + nativeCappedN * nativeRamp;
+    mult *= nativeMult;
   }
 
   if (
@@ -5195,6 +5231,7 @@ export function computePierceAndBankshotMult(
   }
 
   // #32 缩膛收束套: Sabot Multi-Pierce Kinetic Punch (+15% on 2nd target, +30% cap on 3rd+ target)
+  let chokeCardBoost = 1;
   if (
     em !== undefined &&
     em.hasChokeBoreSabot === true &&
@@ -5211,31 +5248,58 @@ export function computePierceAndBankshotMult(
       0,
       5,
     );
-    const rawChokeMult = 1 + Math.min(maxStacks, piercedSoFar) * perStack;
-    // [R91-2] Bound #07 cold_bore_burst x #32 choke_bore_sabot combined pierce-ramp direct mult
-    // under MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT without touching solo #07 or solo #32.
-    const bakedColdDirect =
-      proj.coldBoreJointDirectMult !== undefined &&
-      Number.isFinite(proj.coldBoreJointDirectMult) &&
-      proj.coldBoreJointDirectMult > 0
-        ? sanitizeFinite(proj.coldBoreJointDirectMult, 0, 0, 100)
-        : 0;
-    if (bakedColdDirect > 0 && rawChokeMult > 1) {
-      const soloColdDirect = sanitizeFinite(state.cardMods.coldBoreColdDamageMult, 1, 0, 100);
-      const directCap = Math.max(
-        MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
-        bakedColdDirect,
-        soloColdDirect,
-        rawChokeMult,
-      );
-      if (bakedColdDirect * rawChokeMult > directCap) {
-        mult *= directCap / bakedColdDirect;
-      } else {
-        mult *= rawChokeMult;
-      }
+    chokeCardBoost = 1 + Math.min(maxStacks, piercedSoFar) * perStack;
+  }
+
+  // [R91-2 & R92-1] Bound #07 cold_bore_burst x (#28 skewer | #32 choke) combined pierce-ramp
+  // direct mult under MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT while keeping solo #07/#28/#32,
+  // warm shots, Target 1, and ashlance native ramp bit-exact.
+  const bakedColdDirect =
+    proj.coldBoreJointDirectMult !== undefined &&
+    Number.isFinite(proj.coldBoreJointDirectMult) &&
+    proj.coldBoreJointDirectMult > 0 &&
+    proj.bouncedCount === 0 &&
+    proj.isRicochetShot !== true
+      ? sanitizeFinite(proj.coldBoreJointDirectMult, 0, 0, 100)
+      : 0;
+  let appliedJointMult = 0;
+
+  if (bakedColdDirect > 1 && (skewerCardBoost > 1 || chokeCardBoost > 1)) {
+    const soloColdDirect = sanitizeFinite(state.cardMods.coldBoreColdDamageMult, 1, 0, 100);
+    const uncappedPierceJoint = bakedColdDirect * skewerCardBoost * chokeCardBoost;
+    const directCap = Math.max(
+      MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
+      bakedColdDirect,
+      soloColdDirect,
+      skewerCardBoost,
+      chokeCardBoost,
+    );
+    const effectivePierceJoint =
+      uncappedPierceJoint > directCap ? directCap : uncappedPierceJoint;
+    if (skewerActiveOnPierce) {
+      mult *=
+        (skewerMergedMult <= nativeMult ? skewerMergedMult : nativeMult) *
+        (effectivePierceJoint / bakedColdDirect);
     } else {
-      mult *= rawChokeMult;
+      mult *= effectivePierceJoint / bakedColdDirect;
     }
+    appliedJointMult = effectivePierceJoint;
+  } else {
+    if (skewerActiveOnPierce) {
+      mult *= skewerMergedMult;
+    }
+    if (chokeCardBoost !== 1) {
+      mult *= chokeCardBoost;
+    }
+    if (bakedColdDirect > 0) {
+      appliedJointMult = bakedColdDirect * skewerCardBoost * chokeCardBoost;
+    }
+  }
+
+  if (outColdBoreInfo !== undefined) {
+    outColdBoreInfo.skewerMult = skewerCardBoost;
+    outColdBoreInfo.chokeMult = chokeCardBoost;
+    outColdBoreInfo.appliedJointMult = appliedJointMult;
   }
 
   return mult;
@@ -12234,15 +12298,34 @@ function handleStormPylonSurgeOnKill(
         : 0
       : heatVent;
     const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
+    const maxHeat = sanitizeFinite(
+      state.turret.spec.maxHeat,
+      DEFAULT_TURRET_SPEC.maxHeat,
+      0,
+      1_000_000,
+    );
+    // [R94-1] Under #07 cold_bore_burst, #48 Storm Pylon kill heat vent cannot pull turret heat
+    // into or vent inside the cold-bore band, and deducts only realized vented heat from #02 budget.
+    const coldFloorHeat = resolveColdBoreHeatFloor(
+      state.cardMods.coldBoreColdThreshold,
+      maxHeat,
+    );
+    const cappedByColdFloor =
+      coldFloorHeat > 0
+        ? curHeat <= coldFloorHeat
+          ? 0
+          : Math.min(effectiveHeatVent, Math.max(0, curHeat - coldFloorHeat))
+        : effectiveHeatVent;
     const allowedHeatVent =
-      effectiveHeatVent > 1e-9 && curHeat > 0
-        ? clampExpansionHeatRefund(state, effectiveHeatVent, curHeat, preKillHeat)
+      cappedByColdFloor > 1e-9 && curHeat > 0
+        ? clampExpansionHeatRefund(state, cappedByColdFloor, curHeat, preKillHeat)
         : 0;
     if (allowedHeatVent > 1e-9) {
       const cryoFloor = resolveCryoInversionHeatFloor(state);
+      const minFloor = Math.max(coldFloorHeat, cryoFloor);
       const nextHeat =
-        cryoFloor > 0
-          ? Math.max(cryoFloor, round4(curHeat - allowedHeatVent))
+        minFloor > 0
+          ? Math.min(curHeat, Math.max(minFloor, round4(curHeat - allowedHeatVent)))
           : Math.max(0, round4(curHeat - allowedHeatVent));
       const vented = Math.max(0, curHeat - nextHeat);
       if (vented > 0) {
@@ -12250,12 +12333,6 @@ function handleStormPylonSurgeOnKill(
         if (sharesKillHeatBudget && maxKillRefundPerSec > 0) {
           state.cardMods.killHeatRefundBudget = Math.max(0, availKillBudget - vented);
         }
-        const maxHeat = sanitizeFinite(
-          state.turret.spec.maxHeat,
-          DEFAULT_TURRET_SPEC.maxHeat,
-          0,
-          1_000_000,
-        );
         const rMin = clamp(sanitizeFinite(state.turret.redlineMinRatio, REDLINE_MIN_RATIO, 0, 1), 0, 1);
         const rMax = clamp(sanitizeFinite(state.turret.redlineMaxRatio, 0.9, rMin, 1), rMin, 1);
         const suppressRedline =
@@ -12677,11 +12754,15 @@ export function getThermalSinkBonusCoolRateExpansion(state: SimState): number {
   ) {
     return 0;
   }
-  // #22 chassis-redline-governor locks passive cooling strictly to base coolRate inside Redline
-  if (em.hasRedlineGovernor === true) {
-    const maxHeat = sanitizeFinite(state.turret.spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000);
-    if (maxHeat > 0) {
-      const heatRatio = clamp(sanitizeFinite(state.turret.heat, 0, 0, maxHeat) / maxHeat, 0, 1);
+  const maxHeat = sanitizeFinite(state.turret.spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000);
+  if (maxHeat > 0) {
+    const heatRatio = clamp(sanitizeFinite(state.turret.heat, 0, 0, maxHeat) / maxHeat, 0, 1);
+    // [R94-1] Zero #58 Thermal Sink extra cooling inside #07 cold-bore band
+    if (isColdBoreActiveAtHeatRatio(state, heatRatio)) {
+      return 0;
+    }
+    // #22 chassis-redline-governor locks passive cooling strictly to base coolRate inside Redline
+    if (em.hasRedlineGovernor === true) {
       const redlineMinRatio = clamp(sanitizeFinite(state.turret.redlineMinRatio, REDLINE_MIN_RATIO, 0, 1), 0, 1);
       const forcedRatio = clamp(sanitizeFinite(em.redlineGovForcedOverheatRatio, 0.9, 0.1, 1), 0.1, 1);
       if (heatRatio >= redlineMinRatio - 1e-9 && heatRatio < forcedRatio - 1e-9) {
