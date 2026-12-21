@@ -59,8 +59,8 @@ function onDOMReady (cb)
         if (!active) return;
         active = 0;
         var g = slimUnsupported.createGuard();
-        if (d.removeEventListener) g.run(d.removeEventListener, d, 'DOMContentLoaded', run, true);
-        if (w?.removeEventListener) g.run(w.removeEventListener, w, 'load', run, true);
+        g.run(d.removeEventListener, d, 'DOMContentLoaded', run, true);
+        if (w) g.run(w.removeEventListener, w, 'load', run, true);
         g.rethrow();
     };
 
@@ -86,6 +86,25 @@ function addToDOM (el, p)
     var d = typeof document !== 'undefined' && document;
     var t = p && (typeof p === 'string' ? d && d.getElementById?.(p) : p.nodeType === 1 && p);
     (t || (d && d.body))?.appendChild?.(el);
+}
+
+function rmNode (g, o)
+{
+    var p = o?.parentNode;
+    if (p)
+    {
+        if (g) g.run(p.removeChild, p, o);
+        else p.removeChild(o);
+    }
+}
+
+function rmCanvas (g, s)
+{
+    if (s.removeCanvas && s.canvas)
+    {
+        g.run(CanvasPool.remove, CanvasPool, s.canvas);
+        rmNode(g, s.canvas);
+    }
 }
 
 function halt (g)
@@ -164,7 +183,7 @@ Object.assign(Game.prototype, {
 
         var off = s._c;
         s._c = null;
-        if (off) off();
+        off?.();
         if (halt(s)) return;
 
         s.isBooted = true;
@@ -185,12 +204,8 @@ Object.assign(Game.prototype, {
         if (s._d)
         {
             var rg = slimUnsupported.createGuard();
-            if (s.renderer) rg.run(s.renderer.destroy, s.renderer);
-            if (s.removeCanvas && s.canvas)
-            {
-                rg.run(CanvasPool.remove, CanvasPool, s.canvas);
-                if (s.canvas.parentNode) rg.run(s.canvas.parentNode.removeChild, s.canvas.parentNode, s.canvas);
-            }
+            rg.run(s.renderer?.destroy, s.renderer);
+            rmCanvas(rg, s);
             rg.rethrow();
             return;
         }
@@ -199,7 +214,7 @@ Object.assign(Game.prototype, {
         addToDOM(s.canvas, c.parent);
         if (s._d)
         {
-            if (s.removeCanvas && s.canvas?.parentNode) s.canvas.parentNode.removeChild(s.canvas);
+            if (s.removeCanvas) rmNode(0, s.canvas);
             return;
         }
         if (halt(s)) return;
@@ -275,9 +290,11 @@ Object.assign(Game.prototype, {
 
     onVisible ()
     {
-        if (this._d) return;
-        this.loop?.resume();
-        this.events?.emit(Events.RESUME, this.loop?.pauseDuration ?? 0);
+        var s = this;
+        if (s._d) return;
+        var l = s.loop;
+        l?.resume();
+        s.events?.emit(Events.RESUME, l?.pauseDuration ?? 0);
     },
 
     resume ()
@@ -313,10 +330,11 @@ Object.assign(Game.prototype, {
 
     destroy (removeCanvas, noReturn)
     {
-        if (this._d) return;
-        this.pendingDestroy = true;
-        this.removeCanvas = removeCanvas;
-        this.noReturn = noReturn === undefined ? false : noReturn;
+        var s = this;
+        if (s._d) return;
+        s.pendingDestroy = true;
+        s.removeCanvas = removeCanvas;
+        s.noReturn = noReturn === undefined ? false : noReturn;
     },
 
     runDestroy ()
@@ -327,8 +345,7 @@ Object.assign(Game.prototype, {
 
         var g = slimUnsupported.createGuard();
         var run = g.run;
-        var kill = (o) => o && run(o.destroy, o);
-        var rm = (o) => o?.parentNode && run(o.parentNode.removeChild, o.parentNode, o);
+        var kill = (o) => run(o?.destroy, o);
         var ev = s.events;
         var c = s._c;
         var v = s._v;
@@ -350,18 +367,12 @@ Object.assign(Game.prototype, {
 
             for (var m of [ s.cache, s.plugins, s.anims, s.textures, s.input, s.scale ])
             {
-                if (m?.game && m.destroy) kill(m);
+                if (m?.game) kill(m);
             }
             kill(s.registry);
             kill(s.renderer);
-
-            if (s.removeCanvas && s.canvas)
-            {
-                run(CanvasPool.remove, CanvasPool, s.canvas);
-                rm(s.canvas);
-            }
-
-            rm(s.domContainer);
+            rmCanvas(g, s);
+            rmNode(g, s.domContainer);
             kill(s.loop);
         }
         finally

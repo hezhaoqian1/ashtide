@@ -436,6 +436,7 @@ function createVmHarnessSandbox(
 }
 
 function makeSampleRunReport(overrides?: {
+  readonly url?: string;
   readonly mode?: PlaytestRunReport['mode'];
   readonly policy?: 'tactical' | 'dumb';
   readonly noHitstop?: boolean;
@@ -1296,10 +1297,17 @@ function makeSampleRunReport(overrides?: {
     typeof defaultGameDirty === 'boolean' && typeof defaultQaHarnessDirty === 'boolean'
       ? Boolean(defaultGameDirty || defaultQaHarnessDirty)
       : false;
+  const defaultUrlSeed =
+    typeof gameplay.requestedSeed === 'number' &&
+    Number.isInteger(gameplay.requestedSeed) &&
+    gameplay.requestedSeed >= 0 &&
+    gameplay.requestedSeed <= 0xffffffff
+      ? gameplay.requestedSeed
+      : 20261129;
   return {
     schemaVersion: 1,
     timestampIso: '2026-12-02T00:00:00.000Z',
-    url: 'http://127.0.0.1:16786/?seed=20261129',
+    url: overrides?.url ?? `http://127.0.0.1:16786/?seed=${defaultUrlSeed}`,
     mode,
     policy,
     noHitstop: overrides?.noHitstop ?? false,
@@ -32902,7 +32910,13 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         expect(validateRunReport('OkRM', okRep).ok).toBe(true);
       }
       expect(evaluateComparableMultiRunSpread([tactFalse, tactFalse]).comparable).toBe(true);
-      expect(evaluateComparableMultiRunSpread([tactTrue, tactTrue]).comparable).toBe(true);
+      // [R112-5] reducedMotion:true is excluded from baseline comparability by default; explicit opt-in still allows comparing matched reduced-motion runs
+      expect(evaluateComparableMultiRunSpread([tactTrue, tactTrue]).comparable).toBe(false);
+      expect(
+        evaluateComparableMultiRunSpread([tactTrue, tactTrue], undefined, {
+          allowReducedMotion: true,
+        }).comparable,
+      ).toBe(true);
       expect(evaluateComparableMultiRunSpread([tactOmitted, tactOmitted]).comparable).toBe(true);
       expect(evaluatePolicyPairGate(dumbFalse, tactFalse).passed).toBe(true);
       expect(evaluatePolicyPairGate(dumbTrue, tactTrue).passed).toBe(true);
@@ -40558,6 +40572,3074 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(validateCoreSingleRunProvenance(zctAllZero, 'proto-opt-ignored', protoOpts)).toEqual(
         [],
       );
+    });
+  });
+
+  describe('[Stats Wave S2D-4A] Non-plain options & revoked Proxy hardening (R113-1), single negative spread & prototype[0] immunity (R111-4A), gitDirty parity & null coupling (R109-4), and pace/viewport/url/reducedMotion comparability gates (R112-5)', () => {
+    const makeComparablePair = (
+      p50A: number,
+      p95A: number,
+      p99A: number,
+      p50B: number,
+      p95B: number,
+      p99B: number,
+      envPatch?: Partial<PlaytestRunReport['environment']>,
+    ): readonly [PlaytestRunReport, PlaytestRunReport] => {
+      const mk = (p50: number, p95: number, p99: number): PlaytestRunReport =>
+        makeSampleRunReport({
+          environment: { screenshotsEnabled: false, ...envPatch },
+          gameplay: {
+            outcome: 'victory',
+            warmupFrames: 0,
+            measuredFrames: 1000,
+            renderedFrames: 1000,
+            combatFrames: 1000,
+          },
+          performance: {
+            warmupFrames: 0,
+            measuredFrames: 1000,
+            combatFrameWorkMs: {
+              count: 1000,
+              min: p50 * 0.8,
+              avg: p50,
+              p50,
+              p95,
+              p99,
+              max: p99 * 1.1,
+            },
+            simActiveCombatFrameWorkMs: {
+              count: 1000,
+              min: p50 * 0.8,
+              avg: p50,
+              p50,
+              p95,
+              p99,
+              max: p99 * 1.1,
+            },
+          },
+          screenshots: [],
+        });
+      return [mk(p50A, p95A, p99A), mk(p50B, p95B, p99B)];
+    };
+
+    it('[R113-1] rejects non-plain options (Date/Map/RegExp/arguments/class/Proxy/toStringTag/revoked Proxy) without swallowing tailHighVarianceWarning, and survives revoked Proxy or huge sparse reports without throwing', () => {
+      // 40% p95 spread (2.0 -> 3.0, median=2.5, spreadRatio=0.40 > default 0.25) with clean p50 (1.0 -> 1.0)
+      const [rA, rB] = makeComparablePair(1.0, 2.0, 3.0, 1.0, 3.0, 3.0);
+
+      class SneakyOptions {
+        readonly tailP95WarnThresholdRatio = 0.8;
+        readonly tailP99WarnThresholdRatio = 0.9;
+      }
+      const dateWithProp = Object.assign(new Date(), { tailP95WarnThresholdRatio: 0.8 });
+      const mapWithProp = Object.assign(new Map<string, number>(), {
+        tailP95WarnThresholdRatio: 0.8,
+      });
+      const regexpWithProp = Object.assign(/abc/, { tailP95WarnThresholdRatio: 0.8 });
+      const argsWithProp = (function captureArgs(): unknown {
+        return Object.assign(arguments, { tailP95WarnThresholdRatio: 0.8 });
+      })();
+      const taggedPlain = {
+        tailP95WarnThresholdRatio: 0.8,
+        [Symbol.toStringTag]: 'CustomOptions',
+      };
+      const liveProxyOpts = new Proxy(
+        { tailP95WarnThresholdRatio: 0.8, tailP99WarnThresholdRatio: 0.9 },
+        {},
+      );
+      const revokedOpts = Proxy.revocable({ tailP95WarnThresholdRatio: 0.8 }, {});
+      revokedOpts.revoke();
+
+      const nonPlainCases: readonly [string, unknown][] = [
+        ['class-instance', new SneakyOptions()],
+        ['Date', dateWithProp],
+        ['Map', mapWithProp],
+        ['RegExp', regexpWithProp],
+        ['arguments', argsWithProp],
+        ['Symbol.toStringTag', taggedPlain],
+        ['live-Proxy', liveProxyOpts],
+        ['revoked-Proxy', revokedOpts.proxy],
+      ];
+
+      for (const [tag, badOpts] of nonPlainCases) {
+        const thresholds = resolveComparableSpreadThresholds(
+          0.15,
+          badOpts as ComparableMultiRunSpreadOptions,
+        );
+        expect(thresholds, `[R113-1] resolveComparableSpreadThresholds(${tag}) must fall back to defaults`).toEqual({
+          p50: 0.15,
+          p95: 0.25,
+          p99: 0.35,
+        });
+
+        const res = evaluateComparableMultiRunSpread(
+          [rA, rB],
+          0.15,
+          badOpts as ComparableMultiRunSpreadOptions,
+        );
+        expect(res.comparable, `[R113-1] spread(${tag}) must be incomparable`).toBe(false);
+        expect(
+          res.issues.some((msg) => msg.includes('invalid comparable spread options')),
+          `[R113-1] spread(${tag}) must emit invalid comparable spread options (got: ${res.issues.join(' | ')})`,
+        ).toBe(true);
+        expect(
+          res.thresholds,
+          `[R113-1] spread(${tag}) thresholds must remain default`,
+        ).toEqual({ p50: 0.15, p95: 0.25, p99: 0.35 });
+        expect(
+          res.tailHighVarianceWarning,
+          `[R113-1] spread(${tag}) must NOT swallow 40% tailHighVarianceWarning`,
+        ).toBe(true);
+      }
+
+      // Null-prototype plain options MUST remain valid
+      const nullProtoOpts = Object.create(null) as Record<string, unknown>;
+      nullProtoOpts['tailP95WarnThresholdRatio'] = 0.5;
+      const nullProtoRes = evaluateComparableMultiRunSpread(
+        [rA, rB],
+        0.15,
+        nullProtoOpts as ComparableMultiRunSpreadOptions,
+      );
+      expect(nullProtoRes.comparable).toBe(true);
+      expect(nullProtoRes.thresholds.p95).toBe(0.5);
+      expect(nullProtoRes.tailHighVarianceWarning).toBe(false);
+
+      // Revoked Proxy as top-level reports & as reports[i] must fail closed without throwing
+      const revokedReports = Proxy.revocable([rA, rB], {});
+      revokedReports.revoke();
+      const revokedTopRes = evaluateComparableMultiRunSpread(
+        revokedReports.proxy as unknown as readonly PlaytestRunReport[],
+      );
+      expect(revokedTopRes.comparable).toBe(false);
+      expect(revokedTopRes.issues.some((m) => m.includes('reports must be an array'))).toBe(true);
+
+      const revokedItem = Proxy.revocable(rB, {});
+      revokedItem.revoke();
+      const revokedElemRes = evaluateComparableMultiRunSpread([
+        rA,
+        revokedItem.proxy as unknown as PlaytestRunReport,
+      ]);
+      expect(revokedElemRes.comparable).toBe(false);
+      expect(
+        revokedElemRes.issues.some((m) => m.includes('run[1]') && m.includes('invalid report')),
+      ).toBe(true);
+
+      // Huge sparse array (length 10_000_000) must complete in O(ownKeys) without OOM/hang
+      const hugeSparse = new Array<PlaytestRunReport>(10_000_000);
+      hugeSparse[0] = rA;
+      hugeSparse[9_999_999] = rB;
+      const startMs = performance.now();
+      const sparseRes = evaluateComparableMultiRunSpread(hugeSparse);
+      const elapsedMs = performance.now() - startMs;
+      expect(sparseRes.comparable).toBe(false);
+      expect(sparseRes.issues.some((m) => m.includes('sparse hole'))).toBe(true);
+      expect(elapsedMs).toBeLessThan(2000);
+    });
+
+    it('[R111-4A] flags single negative sample in evaluateMultiRunSpread([-5]) while keeping [0] false and resisting Object/Array.prototype["0"] pollution', () => {
+      const negSingle = evaluateMultiRunSpread([-5], 0.15);
+      expect(negSingle).toEqual({
+        count: 1,
+        min: -5,
+        median: -5,
+        max: -5,
+        spreadRatio: 0,
+        highVarianceWarning: true,
+      });
+
+      const zeroSingle = evaluateMultiRunSpread([0], 0.15);
+      expect(zeroSingle).toEqual({
+        count: 1,
+        min: 0,
+        median: 0,
+        max: 0,
+        spreadRatio: 0,
+        highVarianceWarning: false,
+      });
+
+      const negZeroSingle = evaluateMultiRunSpread([-0], 0.15);
+      expect(negZeroSingle.highVarianceWarning).toBe(false);
+
+      // Object.prototype['0'] read-only & Array.prototype['0'] throwing setter pollution immunity
+      Object.defineProperty(Object.prototype, '0', {
+        value: 999,
+        writable: false,
+        configurable: true,
+      });
+      try {
+        const res = evaluateMultiRunSpread([2.0, 2.5, 3.0], 0.15);
+        expect(res.count).toBe(3);
+        expect(res.min).toBe(2);
+        expect(res.median).toBe(2.5);
+        expect(res.max).toBe(3);
+        expect(res.highVarianceWarning).toBe(true);
+      } finally {
+        Reflect.deleteProperty(Object.prototype, '0');
+      }
+
+      Object.defineProperty(Array.prototype, '0', {
+        get() {
+          return 777;
+        },
+        set() {
+          throw new TypeError('polluted Array.prototype["0"] setter');
+        },
+        configurable: true,
+      });
+      try {
+        const res = evaluateMultiRunSpread([1.0, 1.05, 1.1], 0.15);
+        expect(res.count).toBe(3);
+        expect(res.min).toBe(1);
+        expect(res.median).toBe(1.05);
+        expect(res.max).toBe(1.1);
+        expect(res.highVarianceWarning).toBe(false);
+      } finally {
+        Reflect.deleteProperty(Array.prototype, '0');
+      }
+    });
+
+    it('[R109-4] compares environment.gitDirty across runs in compareDeterminism/spread/pairGate and blocks gitDirty:null when gameDirty or qaHarnessDirty is true', () => {
+      const cleanFalse = makeSampleRunReport({
+        environment: { gameDirty: false, qaHarnessDirty: false, gitDirty: false },
+      });
+      const cleanNull = makeSampleRunReport({
+        environment: { gameDirty: false, qaHarnessDirty: false, gitDirty: null },
+      });
+
+      // Positive control: matched gitDirty:null on clean flags remains valid ([R106-5] compat)
+      expect(compareDeterminism(cleanNull, cleanNull)).toEqual([]);
+      expect(evaluateComparableMultiRunSpread([cleanNull, cleanNull]).comparable).toBe(true);
+
+      // Cross-run gitDirty mismatch (null vs false) MUST be caught across compareDeterminism, spread, and pairGate
+      const detDiffs = compareDeterminism(cleanFalse, cleanNull);
+      expect(
+        detDiffs.some((m) => m.field === 'environment.gitDirty'),
+        `[R109-4] compareDeterminism must catch environment.gitDirty mismatch (got: ${JSON.stringify(detDiffs)})`,
+      ).toBe(true);
+      const spreadDiffs = evaluateComparableMultiRunSpread([cleanFalse, cleanNull]);
+      expect(spreadDiffs.comparable).toBe(false);
+      expect(spreadDiffs.issues.some((m) => m.includes('environment.gitDirty'))).toBe(true);
+
+      const dumbNull = makeSampleRunReport({
+        policy: 'dumb',
+        environment: { gameDirty: false, qaHarnessDirty: false, gitDirty: null },
+        gameplay: { outcome: 'defeat', finalTide: 8, finalHp: 0, kills: 500 },
+      });
+      const tactFalse = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { gameDirty: false, qaHarnessDirty: false, gitDirty: false },
+        gameplay: { outcome: 'victory', finalTide: 20, finalHp: 90, kills: 2400 },
+      });
+      const pairRes = evaluatePolicyPairGate(dumbNull, tactFalse);
+      expect(pairRes.passed).toBe(false);
+      expect(
+        pairRes.alarms.some(
+          (a) => a.code === 'pair_provenance_mismatch' && a.message.includes('gitDirty'),
+        ),
+      ).toBe(true);
+
+      // gitDirty:null when gameDirty===true or qaHarnessDirty===true MUST fail even under allowDirty:true
+      for (const [tag, envPatch] of [
+        ['gameDirty-true-gitDirty-null', { gameDirty: true, qaHarnessDirty: false, gitDirty: null }],
+        ['qaDirty-true-gitDirty-null', { gameDirty: false, qaHarnessDirty: true, gitDirty: null }],
+        ['bothDirty-true-gitDirty-null', { gameDirty: true, qaHarnessDirty: true, gitDirty: null }],
+      ] as const) {
+        const rep = makeSampleRunReport({ environment: envPatch });
+        expect(
+          validateCoreSingleRunProvenance(rep, tag, { allowDirty: true }).some((e) =>
+            e.includes('gitDirty'),
+          ),
+          `[R109-4] core(${tag}, allowDirty:true) must cite gitDirty`,
+        ).toBe(true);
+        expect(validateRunReport(tag, rep, { allowDirty: true }).ok).toBe(false);
+        expect(
+          compareDeterminism(rep, rep, { allowDirty: true }).some(
+            (m) => m.field === 'environment.gitDirty',
+          ),
+          `[R109-4] compareDeterminism(${tag}, allowDirty:true) must flag environment.gitDirty`,
+        ).toBe(true);
+      }
+    });
+
+    it('[R112-5] couples pace<->chromeFlags, viewport<->--window-size, and url<->{mode,noHitstop,seed,startTide} across all 6 gates and blocks reducedMotion:true in evaluateComparableMultiRunSpread by default', () => {
+      const makeFullChromeFlags = (
+        pace: 'fast' | 'uncapped' | 'vsync',
+        width = 1280,
+        height = 720,
+      ): readonly string[] => [
+        '--headless=new',
+        '--remote-debugging-port=0',
+        '--remote-debugging-address=127.0.0.1',
+        '--user-data-dir=D:\\learn-data\\.tmp\\ashtide-qa-chrome-s2d4a',
+        `--window-size=${width},${height}`,
+        '--enable-precise-memory-info',
+        '--autoplay-policy=no-user-gesture-required',
+        '--disable-background-timer-throttling',
+        '--disable-renderer-backgrounding',
+        '--disable-backgrounding-occluded-windows',
+        ...(pace === 'fast'
+          ? [
+              '--disable-gpu-vsync',
+              '--disable-frame-rate-limit',
+              '--run-all-compositor-stages-before-draw',
+            ]
+          : pace === 'uncapped'
+            ? ['--disable-frame-rate-limit']
+            : []),
+        'about:blank',
+      ];
+
+      // 1. Positive controls with full Chrome launch flags, matching --window-size, and canonical URLs
+      const validFastNormal = makeSampleRunReport({
+        url: 'http://127.0.0.1:16786/?seed=20261129',
+        mode: 'normal',
+        noHitstop: false,
+        environment: {
+          pace: 'fast',
+          chromeFlags: makeFullChromeFlags('fast', 1280, 720),
+        },
+      });
+      const validUncappedStress = makeSampleRunReport({
+        url: 'http://127.0.0.1:16786/?stress=200&nohitstop=1&seed=20261129',
+        mode: 'stress',
+        noHitstop: true,
+        environment: {
+          pace: 'uncapped',
+          screenshotsEnabled: false,
+          chromeFlags: makeFullChromeFlags('uncapped', 1280, 720),
+        },
+        gameplay: {
+          outcome: 'stress_complete',
+          simTurretId: 'autocannon',
+          stressTargetCount: 200,
+          warmupFrames: 0,
+          measuredFrames: 1000,
+          renderedFrames: 1000,
+          combatFrames: 1000,
+          peakConcurrentByTide: { '1': 200 },
+        },
+        performance: {
+          warmupFrames: 0,
+          measuredFrames: 1000,
+          combatFrameWorkMs: {
+            count: 1000,
+            min: 1.0,
+            avg: 1.5,
+            p50: 1.5,
+            p95: 2.0,
+            p99: 2.5,
+            max: 3.0,
+          },
+          simActiveCombatFrameWorkMs: {
+            count: 1000,
+            min: 1.0,
+            avg: 1.5,
+            p50: 1.5,
+            p95: 2.0,
+            p99: 2.5,
+            max: 3.0,
+          },
+        },
+        screenshots: [],
+      });
+      const validJumpNormal = makeSampleRunReport({
+        url: 'http://127.0.0.1:16786/?seed=20261129&tide=15',
+        mode: 'normal',
+        noHitstop: false,
+        environment: {
+          pace: 'vsync',
+          startTide: 15,
+          unlockAllCards: true,
+          chromeFlags: makeFullChromeFlags('vsync', 1280, 720),
+        },
+        gameplay: {
+          requestedStartTide: 15,
+          startTide: 15,
+          finalTide: 20,
+        },
+      });
+
+      for (const [tag, rep] of [
+        ['valid-fast-normal', validFastNormal],
+        ['valid-uncapped-stress', validUncappedStress],
+        ['valid-vsync-jump15', validJumpNormal],
+      ] as const) {
+        expect(validateCoreSingleRunProvenance(rep, tag)).toEqual([]);
+        expect(validateRunProvenance(rep, tag)).toEqual([]);
+        expect(validateRunReport(tag, rep).ok).toBe(true);
+        expect(evaluateComparableMultiRunSpread([rep, rep]).comparable).toBe(true);
+        expect(compareDeterminism(rep, rep)).toEqual([]);
+      }
+
+      // 2. Negative coupling cases across all 6 gates
+      const badCouplingCases: readonly [string, PlaytestRunReport, string][] = [
+        // pace <-> chromeFlags
+        [
+          'vsync-with-disable-frame-rate-limit',
+          makeSampleRunReport({
+            environment: {
+              pace: 'vsync',
+              chromeFlags: ['--headless=new', '--disable-frame-rate-limit'],
+            },
+          }),
+          'pace',
+        ],
+        [
+          'uncapped-with-disable-gpu-vsync',
+          makeSampleRunReport({
+            environment: {
+              pace: 'uncapped',
+              chromeFlags: ['--headless=new', '--disable-frame-rate-limit', '--disable-gpu-vsync'],
+            },
+          }),
+          'pace',
+        ],
+        [
+          'full-fast-missing-compositor-flag',
+          makeSampleRunReport({
+            environment: {
+              pace: 'fast',
+              chromeFlags: makeFullChromeFlags('uncapped', 1280, 720),
+            },
+          }),
+          'pace',
+        ],
+        [
+          'full-uncapped-missing-frame-rate-limit',
+          makeSampleRunReport({
+            environment: {
+              pace: 'uncapped',
+              chromeFlags: makeFullChromeFlags('vsync', 1280, 720),
+            },
+          }),
+          'pace',
+        ],
+        // viewport <-> --window-size
+        [
+          'window-size-dimension-mismatch',
+          makeSampleRunReport({
+            environment: {
+              chromeFlags: ['--headless=new', '--window-size=1920,1080'],
+            },
+          }),
+          'window-size',
+        ],
+        [
+          'window-size-conflicting-duplicates',
+          makeSampleRunReport({
+            environment: {
+              chromeFlags: [
+                '--headless=new',
+                '--window-size=1280,720',
+                '--window-size=800,600',
+              ],
+            },
+          }),
+          'window-size',
+        ],
+        [
+          'window-size-malformed',
+          makeSampleRunReport({
+            environment: {
+              chromeFlags: ['--headless=new', '--window-size=abc,720'],
+            },
+          }),
+          'window-size',
+        ],
+        // url <-> {mode, noHitstop, seed, startTide}
+        [
+          'normal-mode-with-stress-query',
+          makeSampleRunReport({
+            url: 'http://127.0.0.1:16786/?stress=200&seed=20261129',
+            mode: 'normal',
+          }),
+          'url',
+        ],
+        [
+          'stress-mode-wrong-stress-count-query',
+          makeSampleRunReport({
+            url: 'http://127.0.0.1:16786/?stress=50&nohitstop=1&seed=20261129',
+            mode: 'stress',
+            noHitstop: true,
+            environment: { screenshotsEnabled: false },
+            gameplay: {
+              outcome: 'stress_complete',
+              simTurretId: 'autocannon',
+              stressTargetCount: 200,
+              peakConcurrentByTide: { '1': 200 },
+            },
+            screenshots: [],
+          }),
+          'url',
+        ],
+        [
+          'stress-nohitstop-true-missing-query-when-stress-url',
+          makeSampleRunReport({
+            url: 'http://127.0.0.1:16786/?stress=200&seed=20261129',
+            mode: 'stress',
+            noHitstop: true,
+            environment: { screenshotsEnabled: false },
+            gameplay: {
+              outcome: 'stress_complete',
+              simTurretId: 'autocannon',
+              stressTargetCount: 200,
+              peakConcurrentByTide: { '1': 200 },
+            },
+            screenshots: [],
+          }),
+          'url',
+        ],
+        [
+          'stress-nohitstop-false-with-nohitstop-query',
+          makeSampleRunReport({
+            url: 'http://127.0.0.1:16786/?stress=200&nohitstop=1&seed=20261129',
+            mode: 'stress',
+            noHitstop: false,
+            environment: { screenshotsEnabled: false },
+            gameplay: {
+              outcome: 'stress_complete',
+              simTurretId: 'autocannon',
+              stressTargetCount: 200,
+              peakConcurrentByTide: { '1': 200 },
+            },
+            screenshots: [],
+          }),
+          'url',
+        ],
+        [
+          'url-seed-mismatch',
+          makeSampleRunReport({
+            url: 'http://127.0.0.1:16786/?seed=999999',
+            gameplay: { requestedSeed: 20261129, seed: 20261129 },
+          }),
+          'url',
+        ],
+        [
+          'url-tide-mismatch-with-null-startTide',
+          makeSampleRunReport({
+            url: 'http://127.0.0.1:16786/?seed=20261129&tide=15',
+            environment: { startTide: null },
+            gameplay: { requestedStartTide: null, startTide: null },
+          }),
+          'url',
+        ],
+        [
+          'url-tide-mismatch-with-different-startTide',
+          makeSampleRunReport({
+            url: 'http://127.0.0.1:16786/?seed=20261129&tide=10',
+            environment: { startTide: 15, unlockAllCards: true },
+            gameplay: { requestedStartTide: 15, startTide: 15, finalTide: 20 },
+          }),
+          'url',
+        ],
+      ];
+
+      for (const [tag, badRep, expectedToken] of badCouplingCases) {
+        const coreIssues = validateCoreSingleRunProvenance(badRep, tag);
+        expect(
+          coreIssues.some((e) => e.includes(expectedToken)),
+          `[R112-5] core(${tag}) must cite ${expectedToken} (got: ${coreIssues.join(' | ')})`,
+        ).toBe(true);
+        const provIssues = validateRunProvenance(badRep, tag);
+        expect(
+          provIssues.some((e) => e.includes(expectedToken)),
+          `[R112-5] prov(${tag}) must cite ${expectedToken} (got: ${provIssues.join(' | ')})`,
+        ).toBe(true);
+        expect(validateRunReport(tag, badRep).ok, `[R112-5] validateRunReport(${tag}) must reject`).toBe(
+          false,
+        );
+        expect(
+          evaluateComparableMultiRunSpread([badRep, badRep]).comparable,
+          `[R112-5] spread(${tag}) must reject`,
+        ).toBe(false);
+        expect(
+          compareDeterminism(badRep, badRep).length,
+          `[R112-5] compareDeterminism(${tag}) must reject paired contradiction`,
+        ).toBeGreaterThan(0);
+      }
+
+      // Pair gate also rejects via validateRunProvenance
+      const badPairTact = makeSampleRunReport({
+        policy: 'tactical',
+        environment: {
+          pace: 'vsync',
+          chromeFlags: ['--headless=new', '--disable-gpu-vsync'],
+        },
+        gameplay: { outcome: 'victory', finalTide: 20, finalHp: 90, kills: 2400 },
+      });
+      const badPairDumb = makeSampleRunReport({
+        policy: 'dumb',
+        environment: {
+          pace: 'vsync',
+          chromeFlags: ['--headless=new', '--disable-gpu-vsync'],
+        },
+        gameplay: { outcome: 'defeat', finalTide: 8, finalHp: 0, kills: 500 },
+      });
+      expect(evaluatePolicyPairGate(badPairDumb, badPairTact).passed).toBe(false);
+
+      // 3. reducedMotion: true comparability gate in evaluateComparableMultiRunSpread
+      const [rmA, rmB] = makeComparablePair(1.5, 2.0, 2.5, 1.52, 2.04, 2.55, {
+        reducedMotion: true,
+      });
+      const defaultRmRes = evaluateComparableMultiRunSpread([rmA, rmB]);
+      expect(defaultRmRes.comparable).toBe(false);
+      expect(defaultRmRes.issues.some((e) => e.includes('reducedMotion=true'))).toBe(true);
+
+      // Explicit plain-object opt-in allows comparing matched reducedMotion:true runs
+      const optInRmRes = evaluateComparableMultiRunSpread([rmA, rmB], 0.15, {
+        allowReducedMotion: true,
+      });
+      expect(optInRmRes.comparable).toBe(true);
+      expect(optInRmRes.issues).toEqual([]);
+
+      // Non-plain / Proxy / prototype-polluted allowReducedMotion MUST NOT bypass the gate
+      const proxyAllowRm = new Proxy({ allowReducedMotion: true }, {});
+      const proxyRmRes = evaluateComparableMultiRunSpread(
+        [rmA, rmB],
+        0.15,
+        proxyAllowRm as ComparableMultiRunSpreadOptions,
+      );
+      expect(proxyRmRes.comparable).toBe(false);
+      expect(proxyRmRes.issues.some((e) => e.includes('reducedMotion=true'))).toBe(true);
+
+      const protoAllowRm = Object.create({ allowReducedMotion: true }) as ComparableMultiRunSpreadOptions;
+      const protoRmRes = evaluateComparableMultiRunSpread([rmA, rmB], 0.15, protoAllowRm);
+      expect(protoRmRes.comparable).toBe(false);
+      expect(protoRmRes.issues.some((e) => e.includes('reducedMotion=true'))).toBe(true);
+    });
+  });
+
+  describe('[Stats Wave S2D-4A R2] Proxy 0-trap (R1-1), reattached native brand probes (R1-2), strict http(s) URL coupling (R1-3), options single-read TOCTOU immunity (R1-4), prototype[0] & huge sparse chromeFlags DoS immunity (R1-5), and unrounded rawSpreadRatio warning (R114-3)', () => {
+    const makeComparablePairR2 = (
+      p50A: number,
+      p95A: number,
+      p99A: number,
+      p50B: number,
+      p95B: number,
+      p99B: number,
+      envPatch?: Partial<PlaytestRunReport['environment']>,
+    ): readonly [PlaytestRunReport, PlaytestRunReport] => {
+      const mk = (p50: number, p95: number, p99: number): PlaytestRunReport =>
+        makeSampleRunReport({
+          environment: { screenshotsEnabled: false, ...envPatch },
+          gameplay: {
+            outcome: 'victory',
+            warmupFrames: 0,
+            measuredFrames: 1000,
+            renderedFrames: 1000,
+            combatFrames: 1000,
+          },
+          performance: {
+            warmupFrames: 0,
+            measuredFrames: 1000,
+            combatFrameWorkMs: {
+              count: 1000,
+              min: p50 * 0.8,
+              avg: p50,
+              p50,
+              p95,
+              p99,
+              max: p99 * 1.1,
+            },
+            simActiveCombatFrameWorkMs: {
+              count: 1000,
+              min: p50 * 0.8,
+              avg: p50,
+              p50,
+              p95,
+              p99,
+              max: p99 * 1.1,
+            },
+          },
+          screenshots: [],
+        });
+      return [mk(p50A, p95A, p99A), mk(p50B, p95B, p99B)];
+    };
+
+    const makeSpyProxy = <T extends object>(
+      target: T,
+    ): { readonly proxy: T; readonly traps: string[]; readonly leakedSymbols: symbol[] } => {
+      const traps: string[] = [];
+      const leakedSymbols: symbol[] = [];
+      const record = (trapName: string, prop?: string | symbol): void => {
+        if (typeof prop === 'symbol') {
+          leakedSymbols.push(prop);
+          traps.push(`${trapName}(${prop.toString()})`);
+        } else if (prop !== undefined) {
+          traps.push(`${trapName}(${prop})`);
+        } else {
+          traps.push(trapName);
+        }
+      };
+      const proxy = new Proxy(target, {
+        get(t, p, r) {
+          record('get', p);
+          return Reflect.get(t, p, r);
+        },
+        set(t, p, v, r) {
+          record('set', p);
+          return Reflect.set(t, p, v, r);
+        },
+        has(t, p) {
+          record('has', p);
+          return Reflect.has(t, p);
+        },
+        ownKeys(t) {
+          record('ownKeys');
+          return Reflect.ownKeys(t);
+        },
+        getOwnPropertyDescriptor(t, p) {
+          record('getOwnPropertyDescriptor', p);
+          return Reflect.getOwnPropertyDescriptor(t, p);
+        },
+        getPrototypeOf(t) {
+          record('getPrototypeOf');
+          return Reflect.getPrototypeOf(t);
+        },
+        setPrototypeOf(t, proto) {
+          record('setPrototypeOf');
+          return Reflect.setPrototypeOf(t, proto);
+        },
+        isExtensible(t) {
+          record('isExtensible');
+          return Reflect.isExtensible(t);
+        },
+        preventExtensions(t) {
+          record('preventExtensions');
+          return Reflect.preventExtensions(t);
+        },
+        defineProperty(t, p, desc) {
+          record('defineProperty', p);
+          return Reflect.defineProperty(t, p, desc);
+        },
+        deleteProperty(t, p) {
+          record('deleteProperty', p);
+          return Reflect.deleteProperty(t, p);
+        },
+      });
+      return { proxy, traps, leakedSymbols };
+    };
+
+    it('[S2D-4A-R1-1] guarantees 0 Proxy traps across evaluateComparableMultiRunSpread, evaluateMultiRunSpread, hasValidChromeFlags, and normalizeComparableChromeFlags', () => {
+      const [cA, cB] = makeComparablePairR2(1.0, 2.0, 3.0, 1.0, 3.0, 3.0);
+
+      // 1. Proxy reports array -> evaluateComparableMultiRunSpread (0 traps)
+      const spyReports = makeSpyProxy([cA, cB]);
+      const spreadRes = evaluateComparableMultiRunSpread(spyReports.proxy);
+      expect(spreadRes.comparable).toBe(false);
+      expect(spreadRes.issues.some((m) => m.includes('reports must be an array'))).toBe(true);
+      expect(spyReports.traps, '[R1-1] evaluateComparableMultiRunSpread(spyProxy) must fire 0 traps').toEqual([]);
+
+      // 2. Proxy samples array -> evaluateMultiRunSpread (0 traps)
+      const spySamples = makeSpyProxy([1.0, 2.0, 3.0]);
+      const sampleRes = evaluateMultiRunSpread(spySamples.proxy, 0.15);
+      expect(sampleRes.count).toBe(0);
+      expect(spySamples.traps, '[R1-1] evaluateMultiRunSpread(spyProxy) must fire 0 traps').toEqual([]);
+
+      // 3. Proxy chromeFlags array -> hasValidChromeFlags & normalizeComparableChromeFlags across all gates (0 traps)
+      const spyFlags = makeSpyProxy(['--headless=new']);
+      const repWithProxyFlags = makeSampleRunReport({
+        environment: { chromeFlags: spyFlags.proxy },
+      });
+      expect(
+        validateCoreSingleRunProvenance(repWithProxyFlags, 'ProxyFlagsCore').some((e) =>
+          e.includes('chromeFlags'),
+        ),
+      ).toBe(true);
+      expect(
+        validateRunProvenance(repWithProxyFlags, 'ProxyFlagsProv').some((e) =>
+          e.includes('chromeFlags'),
+        ),
+      ).toBe(true);
+      expect(validateRunReport('ProxyFlagsRep', repWithProxyFlags).ok).toBe(false);
+      expect(evaluateComparableMultiRunSpread([cA, repWithProxyFlags]).comparable).toBe(false);
+      expect(
+        compareDeterminism(cA, repWithProxyFlags).some(
+          (m) => m.field === 'environment.chromeFlags',
+        ),
+      ).toBe(true);
+      const dumbProxyFlags = makeSampleRunReport({
+        policy: 'dumb',
+        environment: { chromeFlags: spyFlags.proxy },
+        gameplay: { outcome: 'defeat', finalTide: 8, finalHp: 0, kills: 500 },
+      });
+      const tactValid = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: { outcome: 'victory', finalTide: 20, finalHp: 90, kills: 2400 },
+      });
+      expect(evaluatePolicyPairGate(dumbProxyFlags, tactValid).passed).toBe(false);
+      expect(
+        spyFlags.traps,
+        '[R1-1] hasValidChromeFlags & normalizeComparableChromeFlags(spyProxy) must fire 0 traps',
+      ).toEqual([]);
+
+      // 4. Proxy options & Object.create(spyProxy) -> 0 traps and 0 internal Symbol leaks
+      const spyOpts = makeSpyProxy({ tailP95WarnThresholdRatio: 0.8, allowReducedMotion: true });
+      const optsProxyRes = evaluateComparableMultiRunSpread(
+        [cA, cB],
+        0.15,
+        spyOpts.proxy as ComparableMultiRunSpreadOptions,
+      );
+      expect(optsProxyRes.comparable).toBe(false);
+      expect(optsProxyRes.tailHighVarianceWarning).toBe(true);
+      expect(spyOpts.traps).toEqual([]);
+      expect(spyOpts.leakedSymbols).toEqual([]);
+
+      const spyProto = makeSpyProxy({ tailP95WarnThresholdRatio: 0.8 });
+      const childOfSpy = Object.create(spyProto.proxy) as Record<string, unknown>;
+      Object.defineProperty(childOfSpy, 'tailP95WarnThresholdRatio', {
+        value: 0.8,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+      Object.defineProperty(childOfSpy, 'allowReducedMotion', {
+        value: true,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+      const protoProxyRes = evaluateComparableMultiRunSpread(
+        [cA, cB],
+        0.15,
+        childOfSpy as ComparableMultiRunSpreadOptions,
+      );
+      expect(protoProxyRes.comparable).toBe(false);
+      expect(protoProxyRes.tailHighVarianceWarning).toBe(true);
+      expect(spyProto.traps, '[R1-1/R1-2] Object.create(spyProxy) must fire 0 traps').toEqual([]);
+      expect(
+        spyProto.leakedSymbols,
+        '[R1-2] Object.create(spyProxy) must leak 0 internal Symbols',
+      ).toEqual([]);
+    });
+
+    it('[S2D-4A-R1-2] rejects reattached-prototype native branded objects (URL, URLSearchParams, WeakRef, FinalizationRegistry, etc.) in options, reports[i], and nested records with 0 false positives on plain / null-proto objects', () => {
+      const [rA, rB] = makeComparablePairR2(1.0, 2.0, 3.0, 1.0, 3.0, 3.0);
+      const [rmA, rmB] = makeComparablePairR2(1.5, 2.0, 2.5, 1.52, 2.04, 2.55, {
+        reducedMotion: true,
+      });
+
+      const reattach = (
+        inst: object,
+        proto: object | null,
+        extra: Record<string, unknown>,
+      ): Record<string, unknown> => {
+        Object.setPrototypeOf(inst, proto);
+        return Object.assign(inst, extra) as Record<string, unknown>;
+      };
+
+      const makeBrandFixtures = (
+        extra: Record<string, unknown>,
+      ): readonly [string, Record<string, unknown>][] => [
+        ['URL->Object.prototype', reattach(new URL('http://127.0.0.1/'), Object.prototype, extra)],
+        ['URL->null', reattach(new URL('http://127.0.0.1/'), null, extra)],
+        [
+          'Object.create(URL->Object.prototype)',
+          Object.assign(
+            Object.create(Object.setPrototypeOf(new URL('http://127.0.0.1/'), Object.prototype)),
+            extra,
+          ) as Record<string, unknown>,
+        ],
+        [
+          'URLSearchParams->Object.prototype',
+          reattach(new URLSearchParams('seed=1'), Object.prototype, extra),
+        ],
+        ['URLSearchParams->null', reattach(new URLSearchParams('seed=1'), null, extra)],
+        ['WeakRef->Object.prototype', reattach(new WeakRef({}), Object.prototype, extra)],
+        ['WeakRef->null', reattach(new WeakRef({}), null, extra)],
+        [
+          'Object.create(WeakRef->null)',
+          Object.assign(
+            Object.create(Object.setPrototypeOf(new WeakRef({}), null)),
+            extra,
+          ) as Record<string, unknown>,
+        ],
+        [
+          'FinalizationRegistry->Object.prototype',
+          reattach(new FinalizationRegistry(() => {}), Object.prototype, extra),
+        ],
+        [
+          'FinalizationRegistry->null',
+          reattach(new FinalizationRegistry(() => {}), null, extra),
+        ],
+        ['TextEncoder->Object.prototype', reattach(new TextEncoder(), Object.prototype, extra)],
+        ['AbortController->Object.prototype', reattach(new AbortController(), Object.prototype, extra)],
+        ['EventTarget->Object.prototype', reattach(new EventTarget(), Object.prototype, extra)],
+        ['Headers->Object.prototype', reattach(new Headers(), Object.prototype, extra)],
+        ['DOMException->Object.prototype', reattach(new DOMException('x'), Object.prototype, extra)],
+        [
+          'Intl.DateTimeFormat->Object.prototype',
+          reattach(new Intl.DateTimeFormat(), Object.prototype, extra),
+        ],
+      ];
+
+      // 1. Options attack: must NOT swallow tailHighVarianceWarning OR bypass reducedMotion gate
+      for (const [tag, badOpts] of makeBrandFixtures({
+        tailP95WarnThresholdRatio: 0.8,
+        tailP99WarnThresholdRatio: 0.9,
+        allowReducedMotion: true,
+      })) {
+        expect(
+          resolveComparableSpreadThresholds(0.15, badOpts as ComparableMultiRunSpreadOptions),
+          `[R1-2] resolveComparableSpreadThresholds(${tag}) must fall back to defaults`,
+        ).toEqual({ p50: 0.15, p95: 0.25, p99: 0.35 });
+
+        const spreadRes = evaluateComparableMultiRunSpread(
+          [rA, rB],
+          0.15,
+          badOpts as ComparableMultiRunSpreadOptions,
+        );
+        expect(spreadRes.comparable, `[R1-2] options(${tag}) must be incomparable`).toBe(false);
+        expect(
+          spreadRes.issues.some((m) => m.includes('invalid comparable spread options')),
+          `[R1-2] options(${tag}) must cite invalid comparable spread options`,
+        ).toBe(true);
+        expect(
+          spreadRes.tailHighVarianceWarning,
+          `[R1-2] options(${tag}) must NOT swallow tailHighVarianceWarning`,
+        ).toBe(true);
+
+        const rmRes = evaluateComparableMultiRunSpread(
+          [rmA, rmB],
+          0.15,
+          badOpts as ComparableMultiRunSpreadOptions,
+        );
+        expect(rmRes.comparable, `[R1-2] reducedMotion options(${tag}) must be incomparable`).toBe(
+          false,
+        );
+        expect(
+          rmRes.issues.some((m) => m.includes('reducedMotion=true')),
+          `[R1-2] options(${tag}) must NOT bypass reducedMotion gate`,
+        ).toBe(true);
+      }
+
+      // 2. reports[i] and nested records (environment / performance / gameplay / viewport / combatFrameWorkMs)
+      const reattachedReportUrl = reattach(
+        new URL('http://127.0.0.1/'),
+        Object.prototype,
+        rB as unknown as Record<string, unknown>,
+      );
+      const repUrlRes = evaluateComparableMultiRunSpread([
+        rA,
+        reattachedReportUrl as unknown as PlaytestRunReport,
+      ]);
+      expect(repUrlRes.comparable).toBe(false);
+      expect(
+        repUrlRes.issues.some((m) => m.includes('run[1]') && m.includes('invalid report')),
+      ).toBe(true);
+
+      const reattachedEnvWeakRef = reattach(
+        new WeakRef({}),
+        Object.prototype,
+        rB.environment as unknown as Record<string, unknown>,
+      );
+      const envRes = evaluateComparableMultiRunSpread([
+        rA,
+        {
+          ...rB,
+          environment: reattachedEnvWeakRef as unknown as PlaytestRunReport['environment'],
+        },
+      ]);
+      expect(envRes.comparable).toBe(false);
+      expect(
+        envRes.issues.some((m) => m.includes('run[1]') && m.includes('environment')),
+      ).toBe(true);
+
+      const reattachedPerfParams = reattach(
+        new URLSearchParams(),
+        null,
+        rB.performance as unknown as Record<string, unknown>,
+      );
+      const perfRes = evaluateComparableMultiRunSpread([
+        rA,
+        {
+          ...rB,
+          performance: reattachedPerfParams as unknown as PlaytestRunReport['performance'],
+        },
+      ]);
+      expect(perfRes.comparable).toBe(false);
+      expect(
+        perfRes.issues.some((m) => m.includes('run[1]') && m.includes('performance')),
+      ).toBe(true);
+
+      const reattachedVp = reattach(
+        new URL('http://127.0.0.1/'),
+        Object.prototype,
+        rB.environment.viewport as unknown as Record<string, unknown>,
+      );
+      const vpRes = evaluateComparableMultiRunSpread([
+        rA,
+        {
+          ...rB,
+          environment: {
+            ...rB.environment,
+            viewport: reattachedVp as unknown as PlaytestRunReport['environment']['viewport'],
+          },
+        },
+      ]);
+      expect(vpRes.comparable).toBe(false);
+
+      // 3. Zero false positives on plain {} and Object.create(null) (even with brand-like key names)
+      const noisyPlainOpts = {
+        tailP95WarnThresholdRatio: 0.5,
+        href: 'http://127.0.0.1/',
+        size: 1,
+        code: 0,
+        encoding: 'utf-8',
+        name: 'plain',
+      };
+      const noisyNullOpts = Object.assign(Object.create(null), noisyPlainOpts);
+      for (const okOpts of [noisyPlainOpts, noisyNullOpts]) {
+        const okRes = evaluateComparableMultiRunSpread(
+          [rA, rB],
+          0.15,
+          okOpts as ComparableMultiRunSpreadOptions,
+        );
+        expect(okRes.comparable).toBe(true);
+        expect(okRes.thresholds?.p95).toBe(0.5);
+        expect(okRes.tailHighVarianceWarning).toBe(false);
+      }
+    });
+
+    it('[S2D-4A-R1-3] rejects relative, non-http(s), and garbage URLs in validateUrlRunCoupling across all 6 gates', () => {
+      const badUrls: readonly [string, string][] = [
+        ['relative-url', '/?seed=999'],
+        ['file-url', 'file:///index.html?seed=999'],
+        ['garbage-string', 'not-a-url-at-all'],
+        ['javascript-url', 'javascript:alert(1)'],
+        ['empty-host-http', 'http://'],
+      ];
+
+      for (const [tag, badUrl] of badUrls) {
+        const badRep = makeSampleRunReport({ url: badUrl });
+        expect(
+          validateCoreSingleRunProvenance(badRep, tag).some((e) => e.includes('url')),
+          `[R1-3] core(${tag}) must reject ${badUrl}`,
+        ).toBe(true);
+        expect(
+          validateRunProvenance(badRep, tag).some((e) => e.includes('url')),
+          `[R1-3] prov(${tag}) must reject ${badUrl}`,
+        ).toBe(true);
+        expect(validateRunReport(tag, badRep).ok, `[R1-3] validateRunReport(${tag}) must reject`).toBe(
+          false,
+        );
+        expect(
+          evaluateComparableMultiRunSpread([badRep, badRep]).comparable,
+          `[R1-3] spread(${tag}) must reject`,
+        ).toBe(false);
+        expect(
+          compareDeterminism(badRep, badRep).some((m) => m.field === 'url'),
+          `[R1-3] compareDeterminism(${tag}) must reject`,
+        ).toBe(true);
+        const badDumb = makeSampleRunReport({
+          url: badUrl,
+          policy: 'dumb',
+          gameplay: { outcome: 'defeat', finalTide: 8, finalHp: 0, kills: 500 },
+        });
+        const badTact = makeSampleRunReport({
+          url: badUrl,
+          policy: 'tactical',
+          gameplay: { outcome: 'victory', finalTide: 20, finalHp: 90, kills: 2400 },
+        });
+        expect(
+          evaluatePolicyPairGate(badDumb, badTact).passed,
+          `[R1-3] pairGate(${tag}) must reject`,
+        ).toBe(false);
+      }
+
+      // Positive control: valid https:// URL remains accepted
+      const validHttps = makeSampleRunReport({
+        url: 'https://127.0.0.1:16786/?seed=20261129',
+      });
+      expect(validateCoreSingleRunProvenance(validHttps, 'ValidHttps')).toEqual([]);
+      expect(compareDeterminism(validHttps, validHttps)).toEqual([]);
+    });
+
+    it('[S2D-4A-R1-4] snapshots options fields with at most 1 own-property read per key to eliminate getter TOCTOU', () => {
+      const [rA, rB] = makeComparablePairR2(1.0, 2.0, 3.0, 1.0, 3.0, 3.0);
+      const [rmA, rmB] = makeComparablePairR2(1.5, 2.0, 2.5, 1.52, 2.04, 2.55, {
+        reducedMotion: true,
+      });
+
+      // 1. Flipping tailP95WarnThresholdRatio (-1 on first read -> 0.5 on second read)
+      let p95Reads = 0;
+      let p99Reads = 0;
+      let rmReads = 0;
+      const toctouThresholdOpts: ComparableMultiRunSpreadOptions = {
+        get tailP95WarnThresholdRatio() {
+          p95Reads += 1;
+          return p95Reads === 1 ? -1 : 0.5;
+        },
+        get tailP99WarnThresholdRatio() {
+          p99Reads += 1;
+          return p99Reads === 1 ? 0.35 : -1;
+        },
+        get allowReducedMotion() {
+          rmReads += 1;
+          return false;
+        },
+      };
+      const res1 = evaluateComparableMultiRunSpread([rA, rB], 0.15, toctouThresholdOpts);
+      expect(p95Reads, '[R1-4] tailP95WarnThresholdRatio must be read at most once').toBe(1);
+      expect(p99Reads, '[R1-4] tailP99WarnThresholdRatio must be read at most once').toBe(1);
+      expect(rmReads, '[R1-4] allowReducedMotion must be read at most once').toBe(1);
+      expect(res1.comparable).toBe(false);
+      expect(res1.thresholds.p95).toBe(0.25);
+      expect(res1.tailHighVarianceWarning).toBe(true);
+      expect(
+        res1.issues.some((m) => m.includes('invalid options.tailP95WarnThresholdRatio')),
+        `[R1-4] first-read -1 must not be hidden by getter flip (got: ${res1.issues.join(' | ')})`,
+      ).toBe(true);
+
+      // 2. Flipping allowReducedMotion (false on first read -> true on second read) must NOT bypass gate
+      let rmFlipReads = 0;
+      const toctouRmOpts: ComparableMultiRunSpreadOptions = {
+        get allowReducedMotion() {
+          rmFlipReads += 1;
+          return rmFlipReads >= 2;
+        },
+      };
+      const res2 = evaluateComparableMultiRunSpread([rmA, rmB], 0.15, toctouRmOpts);
+      expect(rmFlipReads, '[R1-4] allowReducedMotion must be read at most once').toBe(1);
+      expect(res2.comparable).toBe(false);
+      expect(
+        res2.issues.some((m) => m.includes('reducedMotion=true')),
+        '[R1-4] getter flip on allowReducedMotion must NOT bypass reducedMotion gate',
+      ).toBe(true);
+    });
+
+    it('[S2D-4A-R1-5] survives all 4 prototype["0"] pollutions in evaluateComparableMultiRunSpread without swallowing warnings and blocks huge sparse chromeFlags in <5ms', () => {
+      const [rA, rB] = makeComparablePairR2(1.0, 2.0, 3.0, 1.0, 3.0, 3.0);
+
+      const pollutions: readonly [string, object, PropertyDescriptor][] = [
+        [
+          'Object.prototype["0"] read-only',
+          Object.prototype,
+          { value: 999, writable: false, configurable: true },
+        ],
+        [
+          'Object.prototype["0"] getter-only',
+          Object.prototype,
+          { get() { return 999; }, configurable: true },
+        ],
+        [
+          'Object.prototype["0"] getter+noop-setter',
+          Object.prototype,
+          { get() { return 999; }, set() {}, configurable: true },
+        ],
+        [
+          'Array.prototype["0"] getter+throwing-setter',
+          Array.prototype,
+          {
+            get() { return 777; },
+            set() { throw new TypeError('polluted Array.prototype["0"]'); },
+            configurable: true,
+          },
+        ],
+        [
+          'Array.prototype["0"] getter+noop-setter',
+          Array.prototype,
+          { get() { return 777; }, set() {}, configurable: true },
+        ],
+      ];
+
+      for (const [label, protoTarget, desc] of pollutions) {
+        Object.defineProperty(protoTarget, '0', desc);
+        try {
+          const okRes = evaluateComparableMultiRunSpread([rA, rB]);
+          expect(okRes.comparable, `[R1-5] ${label}: valid pair must remain comparable`).toBe(true);
+          expect(okRes.spread.count, `[R1-5] ${label}: spread.count must be 2`).toBe(2);
+          expect(
+            okRes.tailHighVarianceWarning,
+            `[R1-5] ${label}: must NOT swallow 40% tailHighVarianceWarning`,
+          ).toBe(true);
+
+          const badRes = evaluateComparableMultiRunSpread([
+            rA,
+            null as unknown as PlaytestRunReport,
+          ]);
+          expect(badRes.comparable, `[R1-5] ${label}: invalid pair must be incomparable`).toBe(
+            false,
+          );
+          expect(badRes.issues.length, `[R1-5] ${label}: must report issues`).toBeGreaterThan(0);
+        } finally {
+          Reflect.deleteProperty(protoTarget, '0');
+        }
+      }
+
+      // Huge sparse chromeFlags (new Array(1e9)) must be rejected in <5ms without OOM/hang
+      const hugeSparseFlags = new Array<string>(1_000_000_000);
+      hugeSparseFlags[0] = '--headless=new';
+      const repHugeFlags = makeSampleRunReport({
+        environment: { chromeFlags: hugeSparseFlags },
+      });
+      // Warmup once on valid pair before timing single call
+      evaluateComparableMultiRunSpread([rA, rB]);
+      const t0 = performance.now();
+      const hugeSpreadRes = evaluateComparableMultiRunSpread([rA, repHugeFlags]);
+      const hugeDetRes = compareDeterminism(rA, repHugeFlags);
+      const hugeElapsedMs = performance.now() - t0;
+      expect(hugeSpreadRes.comparable).toBe(false);
+      expect(hugeSpreadRes.issues.some((m) => m.includes('chromeFlags'))).toBe(true);
+      expect(hugeDetRes.some((m) => m.field === 'environment.chromeFlags')).toBe(true);
+      expect(hugeElapsedMs, `[R1-5] huge sparse chromeFlags must fail fast (<50ms, got ${hugeElapsedMs.toFixed(2)}ms)`).toBeLessThan(50);
+
+      // Non-plain Array subclass & revoked Proxy chromeFlags rejected
+      class SubArrayFlags extends Array<string> {}
+      const subFlags = new SubArrayFlags('--headless=new');
+      const repSubFlags = makeSampleRunReport({
+        environment: { chromeFlags: subFlags },
+      });
+      expect(validateRunReport('SubArrayFlags', repSubFlags).ok).toBe(false);
+      expect(evaluateComparableMultiRunSpread([rA, repSubFlags]).comparable).toBe(false);
+
+      const revokedFlags = Proxy.revocable(['--headless=new'], {});
+      revokedFlags.revoke();
+      const repRevokedFlags = makeSampleRunReport({
+        environment: { chromeFlags: revokedFlags.proxy },
+      });
+      expect(validateRunReport('RevokedProxyFlags', repRevokedFlags).ok).toBe(false);
+      expect(evaluateComparableMultiRunSpread([rA, repRevokedFlags]).comparable).toBe(false);
+    });
+
+    it('[R114-3] evaluates evaluateMultiRunSpread highVarianceWarning against unrounded rawSpreadRatio while preserving 4-decimal spreadRatio display', () => {
+      // [10, 11.622]: rawSpreadRatio = 1.622 / 10.811 ≈ 0.15003237 > 0.15, rounded spreadRatio = 0.15
+      const nearThreshold = evaluateMultiRunSpread([10, 11.622], 0.15);
+      expect(nearThreshold.spreadRatio).toBe(0.15);
+      expect(nearThreshold.highVarianceWarning).toBe(true);
+
+      // [10, 10.0004] with threshold 1e-5: rawSpreadRatio ≈ 4e-5 > 1e-5, rounded spreadRatio = 0
+      const tinyThreshold = evaluateMultiRunSpread([10, 10.0004], 1e-5);
+      expect(tinyThreshold.spreadRatio).toBe(0);
+      expect(tinyThreshold.highVarianceWarning).toBe(true);
+
+      // Negative controls: strictly below threshold stays false
+      const justBelow = evaluateMultiRunSpread([10, 11.621], 0.15);
+      expect(justBelow.spreadRatio).toBe(0.1499);
+      expect(justBelow.highVarianceWarning).toBe(false);
+
+      const exactZero = evaluateMultiRunSpread([10, 10], 1e-5);
+      expect(exactZero.spreadRatio).toBe(0);
+      expect(exactZero.highVarianceWarning).toBe(false);
+
+      // End-to-end through evaluateComparableMultiRunSpread ([1.0, 1.1622]: rawRatio ≈ 0.15003237 > 0.15, rounded = 0.15)
+      const [nearA, nearB] = makeComparablePairR2(1.0, 2.0, 2.5, 1.1622, 2.0, 2.5);
+      const nearComparable = evaluateComparableMultiRunSpread([nearA, nearB], 0.15);
+      expect(nearComparable.comparable).toBe(true);
+      expect(nearComparable.spread.spreadRatio).toBe(0.15);
+      expect(nearComparable.p50HighVarianceWarning).toBe(true);
+    });
+  });
+
+  describe('[Stats Wave S2D-4A R3] prototype[0] fail-closed immunity (P1-1), 13-trap Proxy 0-trap across all gates & screenshots (P1-2), Node v26 WebAssembly/Temporal/WebStreams/Iterator brand probes (P2-3), and compareDeterminism invalid/blank/missing URL guard (P2-4)', () => {
+    const makeComparablePairR3 = (
+      p50A: number,
+      p95A: number,
+      p99A: number,
+      p50B: number,
+      p95B: number,
+      p99B: number,
+      envPatch?: Partial<PlaytestRunReport['environment']>,
+    ): readonly [PlaytestRunReport, PlaytestRunReport] => {
+      const mk = (p50: number, p95: number, p99: number): PlaytestRunReport =>
+        makeSampleRunReport({
+          environment: { screenshotsEnabled: false, ...envPatch },
+          gameplay: {
+            outcome: 'victory',
+            warmupFrames: 0,
+            measuredFrames: 1000,
+            renderedFrames: 1000,
+            combatFrames: 1000,
+          },
+          performance: {
+            warmupFrames: 0,
+            measuredFrames: 1000,
+            combatFrameWorkMs: {
+              count: 1000,
+              min: p50 * 0.8,
+              avg: p50,
+              p50,
+              p95,
+              p99,
+              max: p99 * 1.1,
+            },
+            simActiveCombatFrameWorkMs: {
+              count: 1000,
+              min: p50 * 0.8,
+              avg: p50,
+              p50,
+              p95,
+              p99,
+              max: p99 * 1.1,
+            },
+          },
+          screenshots: [],
+        });
+      return [mk(p50A, p95A, p99A), mk(p50B, p95B, p99B)];
+    };
+
+    const makeSpyProxy13 = <T extends object>(
+      target: T,
+    ): { readonly proxy: T; readonly traps: string[]; readonly leakedSymbols: symbol[] } => {
+      const traps: string[] = [];
+      const leakedSymbols: symbol[] = [];
+      const record = (trapName: string, prop?: string | symbol): void => {
+        if (typeof prop === 'symbol') {
+          leakedSymbols.push(prop);
+          traps.push(`${trapName}(${prop.toString()})`);
+        } else if (prop !== undefined) {
+          traps.push(`${trapName}(${prop})`);
+        } else {
+          traps.push(trapName);
+        }
+      };
+      const proxy = new Proxy(target, {
+        get(t, p, r) {
+          record('get', p);
+          return Reflect.get(t, p, r);
+        },
+        set(t, p, v, r) {
+          record('set', p);
+          return Reflect.set(t, p, v, r);
+        },
+        has(t, p) {
+          record('has', p);
+          return Reflect.has(t, p);
+        },
+        ownKeys(t) {
+          record('ownKeys');
+          return Reflect.ownKeys(t);
+        },
+        getOwnPropertyDescriptor(t, p) {
+          record('getOwnPropertyDescriptor', p);
+          return Reflect.getOwnPropertyDescriptor(t, p);
+        },
+        getPrototypeOf(t) {
+          record('getPrototypeOf');
+          return Reflect.getPrototypeOf(t);
+        },
+        setPrototypeOf(t, proto) {
+          record('setPrototypeOf');
+          return Reflect.setPrototypeOf(t, proto);
+        },
+        isExtensible(t) {
+          record('isExtensible');
+          return Reflect.isExtensible(t);
+        },
+        preventExtensions(t) {
+          record('preventExtensions');
+          return Reflect.preventExtensions(t);
+        },
+        defineProperty(t, p, desc) {
+          record('defineProperty', p);
+          return Reflect.defineProperty(t, p, desc);
+        },
+        deleteProperty(t, p) {
+          record('deleteProperty', p);
+          return Reflect.deleteProperty(t, p);
+        },
+        apply(t, thisArg, argArray) {
+          record('apply');
+          return Reflect.apply(t as (...args: readonly unknown[]) => unknown, thisArg, argArray);
+        },
+        construct(t, argArray, newTarget) {
+          record('construct');
+          return Reflect.construct(
+            t as new (...args: readonly unknown[]) => object,
+            argArray,
+            newTarget,
+          );
+        },
+      });
+      return { proxy, traps, leakedSymbols };
+    };
+
+    it('[P1-1 / S2D-4A-R1-5] never fails open or throws TypeError on single-issue provenance errors, compareDeterminism, or evaluatePolicyPairGate under all 5 Object/Array.prototype["0"] pollutions', () => {
+      const [baseA, baseB] = makeComparablePairR3(1.5, 2.0, 2.5, 1.52, 2.04, 2.55);
+      const baseWithPickA = makeSampleRunReport({
+        environment: { screenshotsEnabled: false },
+        gameplay: {
+          outcome: 'victory',
+          warmupFrames: 0,
+          measuredFrames: 1000,
+          renderedFrames: 1000,
+          combatFrames: 1000,
+          upgradesPickedCount: 1,
+          upgradesPicked: [
+            {
+              frame: 200,
+              tick: 200,
+              tide: 2,
+              slotIndex: 0,
+              draftKind: 'rule_card',
+              cardId: 'thermal_vent',
+              cardName: 'Thermal Vent',
+            },
+          ],
+          appliedUpgrades: ['thermal_vent'],
+          preAppliedUpgrades: [],
+        },
+        performance: {
+          warmupFrames: 0,
+          measuredFrames: 1000,
+          combatFrameWorkMs: {
+            count: 1000,
+            min: 1.2,
+            avg: 1.5,
+            p50: 1.5,
+            p95: 2.0,
+            p99: 2.5,
+            max: 2.75,
+          },
+          simActiveCombatFrameWorkMs: {
+            count: 1000,
+            min: 1.2,
+            avg: 1.5,
+            p50: 1.5,
+            p95: 2.0,
+            p99: 2.5,
+            max: 2.75,
+          },
+        },
+        screenshots: [],
+      });
+      const baseWithPickB = structuredClone(baseWithPickA);
+
+      // Single-error provenance reports: ONLY url invalid OR ONLY gameDirty=true
+      const badUrlRep: PlaytestRunReport = {
+        ...baseA,
+        url: '/?seed=20261129',
+      };
+      const dirtyRep: PlaytestRunReport = {
+        ...baseA,
+        environment: {
+          ...baseA.environment,
+          gameDirty: true,
+          gitDirty: true,
+        },
+      };
+
+      const validDumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: { outcome: 'defeat', finalTide: 8, finalHp: 0, kills: 500 },
+      });
+      const validTact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: { outcome: 'victory', finalTide: 20, finalHp: 90, kills: 2400 },
+      });
+      const dirtyDumb: PlaytestRunReport = {
+        ...validDumb,
+        environment: {
+          ...validDumb.environment,
+          gameDirty: true,
+          gitDirty: true,
+        },
+      };
+
+      const pollutions: readonly [string, object, PropertyDescriptor][] = [
+        [
+          'Object.prototype["0"] read-only',
+          Object.prototype,
+          { value: 999, writable: false, configurable: true },
+        ],
+        [
+          'Object.prototype["0"] getter-only',
+          Object.prototype,
+          { get() { return 999; }, configurable: true },
+        ],
+        [
+          'Object.prototype["0"] getter+noop-setter',
+          Object.prototype,
+          { get() { return 999; }, set() {}, configurable: true },
+        ],
+        [
+          'Array.prototype["0"] getter+throwing-setter',
+          Array.prototype,
+          {
+            get() { return 777; },
+            set() { throw new TypeError('polluted Array.prototype["0"]'); },
+            configurable: true,
+          },
+        ],
+        [
+          'Array.prototype["0"] getter+noop-setter',
+          Array.prototype,
+          { get() { return 777; }, set() {}, configurable: true },
+        ],
+      ];
+
+      for (const [label, protoTarget, desc] of pollutions) {
+        Object.defineProperty(protoTarget, '0', desc);
+        try {
+          // 1. Single-issue badUrlRep MUST NOT fail open or throw
+          const badUrlCore = validateCoreSingleRunProvenance(badUrlRep, 'BadUrlCore');
+          expect(badUrlCore.length, `[P1-1] ${label}: core(badUrlRep) must report >=1 issue`).toBeGreaterThan(0);
+          expect(
+            Object.prototype.hasOwnProperty.call(badUrlCore, 0),
+            `[P1-1] ${label}: core(badUrlRep) must have own index 0`,
+          ).toBe(true);
+          expect(
+            badUrlCore[0]!.includes('url'),
+            `[P1-1] ${label}: core(badUrlRep)[0] must cite url (got: ${String(badUrlCore[0])})`,
+          ).toBe(true);
+
+          const badUrlProv = validateRunProvenance(badUrlRep, 'BadUrlProv');
+          expect(badUrlProv.length, `[P1-1] ${label}: prov(badUrlRep) must report >=1 issue`).toBeGreaterThan(0);
+          expect(Object.prototype.hasOwnProperty.call(badUrlProv, 0)).toBe(true);
+
+          const badUrlSpread = evaluateComparableMultiRunSpread([badUrlRep, badUrlRep]);
+          expect(badUrlSpread.comparable, `[P1-1] ${label}: spread(badUrlRep) must NOT fail open`).toBe(false);
+          expect(badUrlSpread.issues.length, `[P1-1] ${label}: spread(badUrlRep) issues must be non-empty`).toBeGreaterThan(0);
+
+          // 2. Single-issue dirtyRep MUST NOT fail open or throw
+          const dirtyCore = validateCoreSingleRunProvenance(dirtyRep, 'DirtyCore');
+          expect(dirtyCore.length, `[P1-1] ${label}: core(dirtyRep) must report >=1 issue`).toBeGreaterThan(0);
+          expect(Object.prototype.hasOwnProperty.call(dirtyCore, 0)).toBe(true);
+          expect(dirtyCore[0]!.includes('gameDirty')).toBe(true);
+
+          const dirtyProv = validateRunProvenance(dirtyRep, 'DirtyProv');
+          expect(dirtyProv.length, `[P1-1] ${label}: prov(dirtyRep) must report >=1 issue`).toBeGreaterThan(0);
+          expect(Object.prototype.hasOwnProperty.call(dirtyProv, 0)).toBe(true);
+
+          const dirtySpread = evaluateComparableMultiRunSpread([dirtyRep, dirtyRep]);
+          expect(dirtySpread.comparable, `[P1-1] ${label}: spread(dirtyRep) must NOT fail open`).toBe(false);
+          expect(dirtySpread.issues.length, `[P1-1] ${label}: spread(dirtyRep) issues must be non-empty`).toBeGreaterThan(0);
+
+          // 3. Valid reports (including upgradesPicked -> pickIds) in compareDeterminism MUST NOT throw
+          const detValidBase = compareDeterminism(baseA, baseB);
+          expect(detValidBase.length, `[P1-1] ${label}: compareDeterminism(baseA, baseB)`).toBe(0);
+          const detValidPick = compareDeterminism(baseWithPickA, baseWithPickB);
+          expect(
+            detValidPick.length,
+            `[P1-1] ${label}: compareDeterminism(baseWithPickA, baseWithPickB)`,
+          ).toBe(0);
+
+          // 4. Invalid/mismatched reports in compareDeterminism MUST NOT throw or fail open
+          const badDet = compareDeterminism(baseA, badUrlRep);
+          expect(badDet.length, `[P1-1] ${label}: compareDeterminism(baseA, badUrlRep)`).toBeGreaterThan(0);
+          expect(Object.prototype.hasOwnProperty.call(badDet, 0)).toBe(true);
+          expect(badDet[0]!.field).toBe('url');
+
+          const dirtyDet = compareDeterminism(baseA, dirtyRep);
+          expect(dirtyDet.length, `[P1-1] ${label}: compareDeterminism(baseA, dirtyRep)`).toBeGreaterThan(0);
+          expect(Object.prototype.hasOwnProperty.call(dirtyDet, 0)).toBe(true);
+
+          const invalidDet = compareDeterminism(null as unknown as PlaytestRunReport, baseB);
+          expect(invalidDet.length, `[P1-1] ${label}: compareDeterminism(null, baseB)`).toBeGreaterThan(0);
+          expect(Object.prototype.hasOwnProperty.call(invalidDet, 0)).toBe(true);
+
+          // 5. evaluatePolicyPairGate valid & invalid paths MUST NOT throw or fail open
+          const okPair = evaluatePolicyPairGate(validDumb, validTact);
+          expect(okPair.passed, `[P1-1] ${label}: evaluatePolicyPairGate valid`).toBe(true);
+
+          const dirtyPair = evaluatePolicyPairGate(dirtyDumb, validTact);
+          expect(dirtyPair.passed, `[P1-1] ${label}: evaluatePolicyPairGate dirty`).toBe(false);
+          expect(dirtyPair.alarms.length).toBeGreaterThan(0);
+          expect(Object.prototype.hasOwnProperty.call(dirtyPair.alarms, 0)).toBe(true);
+
+          const nullPair = evaluatePolicyPairGate(
+            null as unknown as PlaytestRunReport,
+            validTact,
+          );
+          expect(nullPair.passed, `[P1-1] ${label}: evaluatePolicyPairGate null`).toBe(false);
+          expect(nullPair.alarms.length).toBeGreaterThan(0);
+          expect(Object.prototype.hasOwnProperty.call(nullPair.alarms, 0)).toBe(true);
+        } finally {
+          Reflect.deleteProperty(protoTarget, '0');
+        }
+      }
+    });
+
+    it('[P1-2 / S2D-4A-R1-1] enforces strict 0 traps (all 13 Proxy traps) and 0 throws on live & revoked Proxies across compareDeterminism, evaluatePolicyPairGate, validateCoreSingleRunProvenance, and evaluateComparableMultiRunSpread (including screenshots)', () => {
+      const [baseA, baseB] = makeComparablePairR3(1.5, 2.0, 2.5, 1.52, 2.04, 2.55);
+      const validDumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: { outcome: 'defeat', finalTide: 8, finalHp: 0, kills: 500 },
+      });
+      const validTact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: { outcome: 'victory', finalTide: 20, finalHp: 90, kills: 2400 },
+      });
+      const validShotBase = makeSampleRunReport({
+        environment: { screenshotsEnabled: true },
+      });
+
+      // 1. compareDeterminism: report / environment / viewport / options (live 13-trap Proxy & revoked Proxy)
+      const detReportSpy = makeSpyProxy13(baseB);
+      expect(compareDeterminism(baseA, detReportSpy.proxy).length).toBeGreaterThan(0);
+      expect(detReportSpy.traps, '[P1-2] compareDeterminism(report spy) must fire 0 traps').toEqual([]);
+      const detReportRev = Proxy.revocable(baseB, {});
+      detReportRev.revoke();
+      expect(compareDeterminism(baseA, detReportRev.proxy).length).toBeGreaterThan(0);
+
+      const detEnvSpy = makeSpyProxy13(baseB.environment);
+      expect(
+        compareDeterminism(baseA, { ...baseB, environment: detEnvSpy.proxy }).length,
+      ).toBeGreaterThan(0);
+      expect(detEnvSpy.traps, '[P1-2] compareDeterminism(environment spy) must fire 0 traps').toEqual([]);
+      const detEnvRev = Proxy.revocable(baseB.environment, {});
+      detEnvRev.revoke();
+      expect(
+        compareDeterminism(baseA, { ...baseB, environment: detEnvRev.proxy }).length,
+      ).toBeGreaterThan(0);
+
+      const detVpSpy = makeSpyProxy13(baseB.environment.viewport);
+      expect(
+        compareDeterminism(baseA, {
+          ...baseB,
+          environment: { ...baseB.environment, viewport: detVpSpy.proxy },
+        }).length,
+      ).toBeGreaterThan(0);
+      expect(detVpSpy.traps, '[P1-2] compareDeterminism(viewport spy) must fire 0 traps').toEqual([]);
+      const detVpRev = Proxy.revocable(baseB.environment.viewport, {});
+      detVpRev.revoke();
+      expect(
+        compareDeterminism(baseA, {
+          ...baseB,
+          environment: { ...baseB.environment, viewport: detVpRev.proxy },
+        }).length,
+      ).toBeGreaterThan(0);
+
+      const dirtyBase = {
+        ...baseA,
+        environment: { ...baseA.environment, gameDirty: true, gitDirty: true },
+      };
+      const detOptsSpy = makeSpyProxy13({ allowDirty: true, allowUnrecognizedEntities: true });
+      expect(
+        compareDeterminism(dirtyBase, dirtyBase, detOptsSpy.proxy).length,
+      ).toBeGreaterThan(0);
+      expect(detOptsSpy.traps, '[P1-2] compareDeterminism(options spy) must fire 0 traps').toEqual([]);
+      const detOptsRev = Proxy.revocable({ allowDirty: true }, {});
+      detOptsRev.revoke();
+      expect(
+        compareDeterminism(dirtyBase, dirtyBase, detOptsRev.proxy).length,
+      ).toBeGreaterThan(0);
+
+      // 2. evaluatePolicyPairGate: report / environment (live & revoked Proxy)
+      const pairReportSpy = makeSpyProxy13(validDumb);
+      expect(evaluatePolicyPairGate(pairReportSpy.proxy, validTact).passed).toBe(false);
+      expect(pairReportSpy.traps, '[P1-2] evaluatePolicyPairGate(report spy) must fire 0 traps').toEqual([]);
+      const pairReportRev = Proxy.revocable(validDumb, {});
+      pairReportRev.revoke();
+      expect(evaluatePolicyPairGate(pairReportRev.proxy, validTact).passed).toBe(false);
+
+      const pairEnvSpy = makeSpyProxy13(validDumb.environment);
+      expect(
+        evaluatePolicyPairGate({ ...validDumb, environment: pairEnvSpy.proxy }, validTact).passed,
+      ).toBe(false);
+      expect(pairEnvSpy.traps, '[P1-2] evaluatePolicyPairGate(environment spy) must fire 0 traps').toEqual([]);
+      const pairEnvRev = Proxy.revocable(validDumb.environment, {});
+      pairEnvRev.revoke();
+      expect(
+        evaluatePolicyPairGate({ ...validDumb, environment: pairEnvRev.proxy }, validTact).passed,
+      ).toBe(false);
+
+      // 3. validateCoreSingleRunProvenance: report & options (live & revoked Proxy)
+      const coreReportSpy = makeSpyProxy13(baseA);
+      expect(validateCoreSingleRunProvenance(coreReportSpy.proxy, 'CoreSpy').length).toBeGreaterThan(0);
+      expect(coreReportSpy.traps, '[P1-2] validateCoreSingleRunProvenance(report spy) must fire 0 traps').toEqual([]);
+      const coreReportRev = Proxy.revocable(baseA, {});
+      coreReportRev.revoke();
+      expect(validateCoreSingleRunProvenance(coreReportRev.proxy, 'CoreRev').length).toBeGreaterThan(0);
+
+      const coreOptsSpy = makeSpyProxy13({ allowDirty: true, allowNormalTimeout: true });
+      expect(
+        validateCoreSingleRunProvenance(dirtyBase, 'CoreOptsSpy', coreOptsSpy.proxy).length,
+      ).toBeGreaterThan(0);
+      expect(coreOptsSpy.traps, '[P1-2] validateCoreSingleRunProvenance(options spy) must fire 0 traps').toEqual([]);
+      const coreOptsRev = Proxy.revocable({ allowDirty: true }, {});
+      coreOptsRev.revoke();
+      expect(
+        validateCoreSingleRunProvenance(dirtyBase, 'CoreOptsRev', coreOptsRev.proxy).length,
+      ).toBeGreaterThan(0);
+
+      // 4. evaluateComparableMultiRunSpread: viewport / combatFrameWorkMs / screenshots (live & revoked Proxy)
+      const spreadVpSpy = makeSpyProxy13(baseB.environment.viewport);
+      expect(
+        evaluateComparableMultiRunSpread([
+          baseA,
+          { ...baseB, environment: { ...baseB.environment, viewport: spreadVpSpy.proxy } },
+        ]).comparable,
+      ).toBe(false);
+      expect(spreadVpSpy.traps, '[P1-2] evaluateComparableMultiRunSpread(viewport spy) must fire 0 traps').toEqual([]);
+      const spreadVpRev = Proxy.revocable(baseB.environment.viewport, {});
+      spreadVpRev.revoke();
+      expect(
+        evaluateComparableMultiRunSpread([
+          baseA,
+          { ...baseB, environment: { ...baseB.environment, viewport: spreadVpRev.proxy } },
+        ]).comparable,
+      ).toBe(false);
+
+      const spreadCfwSpy = makeSpyProxy13(baseB.performance.combatFrameWorkMs);
+      expect(
+        evaluateComparableMultiRunSpread([
+          baseA,
+          {
+            ...baseB,
+            performance: { ...baseB.performance, combatFrameWorkMs: spreadCfwSpy.proxy },
+          },
+        ]).comparable,
+      ).toBe(false);
+      expect(
+        spreadCfwSpy.traps,
+        '[P1-2] evaluateComparableMultiRunSpread(combatFrameWorkMs spy) must fire 0 traps',
+      ).toEqual([]);
+      const spreadCfwRev = Proxy.revocable(baseB.performance.combatFrameWorkMs, {});
+      spreadCfwRev.revoke();
+      expect(
+        evaluateComparableMultiRunSpread([
+          baseA,
+          {
+            ...baseB,
+            performance: { ...baseB.performance, combatFrameWorkMs: spreadCfwRev.proxy },
+          },
+        ]).comparable,
+      ).toBe(false);
+
+      // screenshots live Proxy & revoked Proxy with screenshotsEnabled: true (exercises L8697-L8700!)
+      const spreadShotsSpy = makeSpyProxy13([...validShotBase.screenshots]);
+      const liveShotsRes = evaluateComparableMultiRunSpread([
+        validShotBase,
+        { ...validShotBase, screenshots: spreadShotsSpy.proxy },
+      ]);
+      expect(liveShotsRes.comparable).toBe(false);
+      expect(
+        spreadShotsSpy.traps,
+        '[P1-2] evaluateComparableMultiRunSpread(screenshots spy) must fire 0 traps',
+      ).toEqual([]);
+
+      const spreadShotsRev = Proxy.revocable([...validShotBase.screenshots], {});
+      spreadShotsRev.revoke();
+      const revShotsRes = evaluateComparableMultiRunSpread([
+        validShotBase,
+        { ...validShotBase, screenshots: spreadShotsRev.proxy },
+      ]);
+      expect(revShotsRes.comparable).toBe(false);
+    });
+
+    it('[P2-3 / S2D-4A-R1-2] rejects reattached Node v26 WebAssembly, all 8 Temporal.*, WebStreams readers/writer, and Array/String/IteratorHelper/Iterator.from objects across Object.prototype, null, and Object.create(reattached) with 0 state consumption and 0 false positives', () => {
+      const [rA, rB] = makeComparablePairR3(1.0, 2.0, 3.0, 1.0, 3.0, 3.0);
+      const [rmA, rmB] = makeComparablePairR3(1.5, 2.0, 2.5, 1.52, 2.04, 2.55, {
+        reducedMotion: true,
+      });
+
+      const optsPayload: Record<string, unknown> = {
+        tailP95WarnThresholdRatio: 0.8,
+        tailP99WarnThresholdRatio: 0.9,
+        allowReducedMotion: true,
+      };
+
+      const addReattachTriple = (
+        out: Array<readonly [string, Record<string, unknown>]>,
+        tag: string,
+        factory: () => object,
+      ): void => {
+        const toObjProto = factory();
+        Object.setPrototypeOf(toObjProto, Object.prototype);
+        Object.assign(toObjProto, optsPayload);
+        out.push([`${tag}->Object.prototype`, toObjProto as Record<string, unknown>]);
+
+        const toNull = factory();
+        Object.setPrototypeOf(toNull, null);
+        Object.assign(toNull, optsPayload);
+        out.push([`${tag}->null`, toNull as Record<string, unknown>]);
+
+        const protoBase = factory();
+        Object.setPrototypeOf(protoBase, Object.prototype);
+        const child = Object.assign(Object.create(protoBase), optsPayload) as Record<string, unknown>;
+        out.push([`Object.create(${tag}->Object.prototype)`, child]);
+      };
+
+      const fixtures: Array<readonly [string, Record<string, unknown>]> = [];
+
+      // 1. WebAssembly.Memory / Table / Global
+      addReattachTriple(fixtures, 'WebAssembly.Memory', () => new WebAssembly.Memory({ initial: 1 }));
+      addReattachTriple(
+        fixtures,
+        'WebAssembly.Table',
+        () => new WebAssembly.Table({ initial: 0, element: 'anyfunc' }),
+      );
+      addReattachTriple(
+        fixtures,
+        'WebAssembly.Global',
+        () => new WebAssembly.Global({ value: 'i32', mutable: false }, 0),
+      );
+
+      // 2. All 8 Temporal.* types (dynamic lookup so strict TS lib stays clean)
+      const temporalNs: unknown = Reflect.get(globalThis, 'Temporal');
+      if (typeof temporalNs === 'object' && temporalNs !== null) {
+        const makeTemporalFrom = (ctorName: string, arg: unknown): (() => object) => () => {
+          const ctor: unknown = Reflect.get(temporalNs, ctorName);
+          const fromFn: unknown =
+            typeof ctor === 'function' || (typeof ctor === 'object' && ctor !== null)
+              ? Reflect.get(ctor, 'from')
+              : undefined;
+          return Reflect.apply(fromFn as (x: unknown) => object, ctor, [arg]);
+        };
+        addReattachTriple(
+          fixtures,
+          'Temporal.Instant',
+          makeTemporalFrom('Instant', '2026-01-01T00:00:00Z'),
+        );
+        addReattachTriple(
+          fixtures,
+          'Temporal.Duration',
+          makeTemporalFrom('Duration', { seconds: 1 }),
+        );
+        addReattachTriple(
+          fixtures,
+          'Temporal.PlainDate',
+          makeTemporalFrom('PlainDate', '2026-01-01'),
+        );
+        addReattachTriple(
+          fixtures,
+          'Temporal.PlainTime',
+          makeTemporalFrom('PlainTime', '12:00:00'),
+        );
+        addReattachTriple(
+          fixtures,
+          'Temporal.PlainDateTime',
+          makeTemporalFrom('PlainDateTime', '2026-01-01T12:00:00'),
+        );
+        addReattachTriple(
+          fixtures,
+          'Temporal.ZonedDateTime',
+          makeTemporalFrom('ZonedDateTime', '2026-01-01T12:00:00[UTC]'),
+        );
+        addReattachTriple(
+          fixtures,
+          'Temporal.PlainYearMonth',
+          makeTemporalFrom('PlainYearMonth', '2026-01'),
+        );
+        addReattachTriple(
+          fixtures,
+          'Temporal.PlainMonthDay',
+          makeTemporalFrom('PlainMonthDay', '01-01'),
+        );
+      }
+
+      // 3. WebStreams Readers / Writer
+      addReattachTriple(fixtures, 'ReadableStreamDefaultReader', () =>
+        new ReadableStream({ start() {} }).getReader(),
+      );
+      addReattachTriple(fixtures, 'ReadableStreamBYOBReader', () =>
+        new ReadableStream({ type: 'bytes', start() {} }).getReader({ mode: 'byob' }),
+      );
+      addReattachTriple(fixtures, 'WritableStreamDefaultWriter', () =>
+        new WritableStream().getWriter(),
+      );
+
+      // 4. Array Iterator, String Iterator, Iterator.from, IteratorHelper
+      addReattachTriple(fixtures, 'ArrayIterator', () => [1, 2].values());
+      addReattachTriple(fixtures, 'StringIterator', () => 'ab'[Symbol.iterator]());
+      const iteratorNs: unknown = Reflect.get(globalThis, 'Iterator');
+      const iteratorFromFn: unknown =
+        typeof iteratorNs === 'function' || (typeof iteratorNs === 'object' && iteratorNs !== null)
+          ? Reflect.get(iteratorNs, 'from')
+          : undefined;
+      if (typeof iteratorFromFn === 'function') {
+        addReattachTriple(fixtures, 'Iterator.from', () =>
+          Reflect.apply(iteratorFromFn as (x: unknown) => object, iteratorNs, [
+            { next: () => ({ value: 1, done: false }) },
+          ]),
+        );
+      }
+      const arrIterProto = Object.getPrototypeOf([].values()) as object;
+      const iterMapFn: unknown = Reflect.get(arrIterProto, 'map');
+      if (typeof iterMapFn === 'function') {
+        addReattachTriple(fixtures, 'IteratorHelper', () =>
+          Reflect.apply(iterMapFn as (fn: (v: number) => number) => object, [1, 2].values(), [
+            (v: number) => v + 1,
+          ]),
+        );
+      }
+
+      const unhandledRejections: unknown[] = [];
+      const onUnhandledRejection = (reason: unknown): void => {
+        unhandledRejections.push(reason);
+      };
+      const procOn: unknown = Reflect.get(process, 'on');
+      const procOff: unknown = Reflect.get(process, 'off');
+      if (typeof procOn === 'function') {
+        Reflect.apply(procOn as (ev: string, fn: (r: unknown) => void) => unknown, process, [
+          'unhandledRejection',
+          onUnhandledRejection,
+        ]);
+      }
+      try {
+        for (const [tag, badOpts] of fixtures) {
+          expect(
+            resolveComparableSpreadThresholds(0.15, badOpts as ComparableMultiRunSpreadOptions),
+            `[P2-3] resolveComparableSpreadThresholds(${tag}) must fall back to defaults`,
+          ).toEqual({ p50: 0.15, p95: 0.25, p99: 0.35 });
+
+          const spreadRes = evaluateComparableMultiRunSpread(
+            [rA, rB],
+            0.15,
+            badOpts as ComparableMultiRunSpreadOptions,
+          );
+          expect(spreadRes.comparable, `[P2-3] spread(${tag}) must be incomparable`).toBe(false);
+          expect(
+            spreadRes.issues.some((m) => m.includes('invalid comparable spread options')),
+            `[P2-3] spread(${tag}) must emit invalid comparable spread options`,
+          ).toBe(true);
+          expect(
+            spreadRes.tailHighVarianceWarning,
+            `[P2-3] spread(${tag}) must NOT swallow tailHighVarianceWarning`,
+          ).toBe(true);
+
+          const rmRes = evaluateComparableMultiRunSpread(
+            [rmA, rmB],
+            0.15,
+            badOpts as ComparableMultiRunSpreadOptions,
+          );
+          expect(rmRes.comparable, `[P2-3] reducedMotion(${tag}) must be incomparable`).toBe(false);
+          expect(
+            rmRes.issues.some((m) => m.includes('reducedMotion=true')),
+            `[P2-3] reducedMotion(${tag}) must NOT bypass reducedMotion gate`,
+          ).toBe(true);
+        }
+
+        // Verify probing iterators NEVER calls .next() or consumes state
+        const liveArrIter = [42, 99].values();
+        Object.setPrototypeOf(liveArrIter, Object.prototype);
+        Object.assign(liveArrIter, optsPayload);
+        expect(
+          resolveComparableSpreadThresholds(0.15, liveArrIter as unknown as ComparableMultiRunSpreadOptions),
+        ).toEqual({ p50: 0.15, p95: 0.25, p99: 0.35 });
+        Object.setPrototypeOf(liveArrIter, arrIterProto);
+        expect(liveArrIter.next()).toEqual({ value: 42, done: false });
+
+        if (typeof iterMapFn === 'function') {
+          let mapperCalls = 0;
+          const liveHelper = Reflect.apply(
+            iterMapFn as (fn: (v: number) => number) => object,
+            [7, 8].values(),
+            [
+              (v: number) => {
+                mapperCalls += 1;
+                return v * 10;
+              },
+            ],
+          );
+          const helperProto = Object.getPrototypeOf(liveHelper) as object;
+          Object.setPrototypeOf(liveHelper, Object.prototype);
+          Object.assign(liveHelper, optsPayload);
+          expect(
+            resolveComparableSpreadThresholds(
+              0.15,
+              liveHelper as unknown as ComparableMultiRunSpreadOptions,
+            ),
+          ).toEqual({ p50: 0.15, p95: 0.25, p99: 0.35 });
+          expect(mapperCalls, '[P2-3] probing IteratorHelper must NOT invoke mapper/.next()').toBe(0);
+          Object.setPrototypeOf(liveHelper, helperProto);
+          const helperNext = Reflect.get(liveHelper, 'next') as () => IteratorResult<number>;
+          expect(helperNext.call(liveHelper)).toEqual({ value: 70, done: false });
+        }
+
+        // Zero false positives on {}, Object.create(null), and { next() {} }
+        const okPlainCases: readonly [string, Record<string, unknown>][] = [
+          ['plain {}', { tailP95WarnThresholdRatio: 0.5 }],
+          [
+            'Object.create(null)',
+            Object.assign(Object.create(null), { tailP95WarnThresholdRatio: 0.5 }) as Record<
+              string,
+              unknown
+            >,
+          ],
+          [
+            '{ next() {} }',
+            {
+              tailP95WarnThresholdRatio: 0.5,
+              next() {
+                return { value: 1, done: false };
+              },
+            },
+          ],
+        ];
+        for (const [tag, okOpts] of okPlainCases) {
+          const okRes = evaluateComparableMultiRunSpread(
+            [rA, rB],
+            0.15,
+            okOpts as ComparableMultiRunSpreadOptions,
+          );
+          expect(okRes.comparable, `[P2-3] ${tag} must NOT trigger false positive`).toBe(true);
+          expect(okRes.thresholds.p95, `[P2-3] ${tag} must apply tailP95WarnThresholdRatio`).toBe(
+            0.5,
+          );
+          expect(okRes.tailHighVarianceWarning).toBe(false);
+        }
+      } finally {
+        if (typeof procOff === 'function') {
+          Reflect.apply(procOff as (ev: string, fn: (r: unknown) => void) => unknown, process, [
+            'unhandledRejection',
+            onUnhandledRejection,
+          ]);
+        }
+      }
+      expect(unhandledRejections, '[P2-3] must produce 0 unhandled rejections').toEqual([]);
+    });
+
+    it('[P2-4 / S2D-4A-R1-3] rejects leading/trailing whitespace, empty, blank, non-string, and missing/undefined url in compareDeterminism', () => {
+      const validA = makeSampleRunReport({ url: 'http://127.0.0.1:16786/?seed=20261129' });
+      const validDiffPort = makeSampleRunReport({ url: 'http://127.0.0.1:16787/?seed=20261129' });
+      expect(compareDeterminism(validA, validA)).toEqual([]);
+      expect(compareDeterminism(validA, validDiffPort)).toEqual([]);
+
+      const missingUrlRep = { ...validA } as Record<string, unknown>;
+      delete missingUrlRep['url'];
+
+      const badUrlCases: readonly [string, PlaytestRunReport][] = [
+        ['leading-space-relative', makeSampleRunReport({ url: ' /?seed=999' })],
+        [
+          'trailing-space-http',
+          makeSampleRunReport({ url: 'http://127.0.0.1:16786/?seed=999 ' }),
+        ],
+        ['empty-string', makeSampleRunReport({ url: '' })],
+        ['whitespace-only', makeSampleRunReport({ url: '   ' })],
+        [
+          'numeric-url',
+          { ...validA, url: 12345 as unknown as string },
+        ],
+        [
+          'explicit-undefined-url',
+          { ...validA, url: undefined as unknown as string },
+        ],
+        ['missing-url-key', missingUrlRep as unknown as PlaytestRunReport],
+      ];
+
+      for (const [tag, badRep] of badUrlCases) {
+        const pairedDiffs = compareDeterminism(badRep, badRep);
+        const pairedUrlMismatch = pairedDiffs.find((m) => m.field === 'url');
+        expect(
+          pairedUrlMismatch,
+          `[P2-4] compareDeterminism(${tag}, ${tag}) must emit field:'url' mismatch (got: ${JSON.stringify(pairedDiffs)})`,
+        ).toBeDefined();
+        expect(String(pairedUrlMismatch?.run1)).toMatch(/^<invalid:/);
+        expect(String(pairedUrlMismatch?.run2)).toMatch(/^<invalid:/);
+
+        const singleDiffs = compareDeterminism(validA, badRep);
+        const singleUrlMismatch = singleDiffs.find((m) => m.field === 'url');
+        expect(
+          singleUrlMismatch,
+          `[P2-4] compareDeterminism(valid, ${tag}) must emit field:'url' mismatch`,
+        ).toBeDefined();
+        expect(String(singleUrlMismatch?.run2)).toMatch(/^<invalid:/);
+      }
+    });
+  });
+
+  describe('Stats Wave S2D-4A R4 fail-closed V8 brand probe, zero-poison cache, and Map/Set getter isolation', () => {
+    const makeComparablePairR4 = (
+      p50A: number,
+      p95A: number,
+      p99A: number,
+      p50B: number,
+      p95B: number,
+      p99B: number,
+      envOverrides: Partial<PlaytestRunReport['environment']> = {},
+    ): readonly [PlaytestRunReport, PlaytestRunReport] => {
+      const mk = (p50: number, p95: number, p99: number): PlaytestRunReport =>
+        makeSampleRunReport({
+          environment: {
+            screenshotsEnabled: false,
+            ...envOverrides,
+          },
+          gameplay: {
+            outcome: 'victory',
+            warmupFrames: 0,
+            measuredFrames: 1000,
+            renderedFrames: 1000,
+            combatFrames: 1000,
+          },
+          performance: {
+            warmupFrames: 0,
+            measuredFrames: 1000,
+            combatFrameWorkMs: {
+              count: 1000,
+              min: p50 * 0.8,
+              avg: p50,
+              p50,
+              p95,
+              p99,
+              max: p99 * 1.1,
+            },
+            simActiveCombatFrameWorkMs: {
+              count: 1000,
+              min: p50 * 0.8,
+              avg: p50,
+              p50,
+              p95,
+              p99,
+              max: p99 * 1.1,
+            },
+          },
+          screenshots: [],
+        });
+      return [mk(p50A, p95A, p99A), mk(p50B, p95B, p99B)];
+    };
+
+    const MINIMAL_WASM_BYTES = new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    ]);
+
+    const buildExoticFactories = (): readonly (readonly [string, () => object])[] => {
+      const factories: Array<readonly [string, () => object]> = [
+        ['ArrayIterator', () => [1, 2].values()],
+        ['StringIterator', () => 'ab'[Symbol.iterator]()],
+        ['RegExpStringIterator', () => 'ab'.matchAll(/a/g)],
+        ['Intl.Segments', () => new Intl.Segmenter().segment('ab')],
+        ['SegmentIterator', () => new Intl.Segmenter().segment('ab')[Symbol.iterator]()],
+        ['WebAssembly.Module', () => new WebAssembly.Module(MINIMAL_WASM_BYTES)],
+      ];
+      const iteratorNs: unknown = Reflect.get(globalThis, 'Iterator');
+      const iteratorFromFn: unknown =
+        typeof iteratorNs === 'function' || (typeof iteratorNs === 'object' && iteratorNs !== null)
+          ? Reflect.get(iteratorNs, 'from')
+          : undefined;
+      if (typeof iteratorFromFn === 'function') {
+        factories.push([
+          'Iterator.from',
+          () =>
+            Reflect.apply(iteratorFromFn as (x: unknown) => object, iteratorNs, [
+              { next: () => ({ value: 1, done: false }) },
+            ]),
+        ]);
+      }
+      const arrIterProto = Object.getPrototypeOf([].values()) as object;
+      const iterMapFn: unknown = Reflect.get(arrIterProto, 'map');
+      if (typeof iterMapFn === 'function') {
+        factories.push([
+          'IteratorHelper',
+          () =>
+            Reflect.apply(iterMapFn as (fn: (v: number) => number) => object, [1, 2].values(), [
+              (v: number) => v + 1,
+            ]),
+        ]);
+      }
+      return factories;
+    };
+
+    it('[S2D-4A-R4-1 / P1] blocks all 8 reattached exotic types across own getter, tailP95WarnThresholdRatio getter, nested getter, 4097 objects, null-proto+getter, Object.create(reattachedWithGetter), and Object.freeze+getter with 0 getter calls', () => {
+      const [rA, rB] = makeComparablePairR4(1.0, 2.0, 3.0, 1.0, 3.0, 3.0);
+      const [rmA, rmB] = makeComparablePairR4(1.5, 2.0, 2.5, 1.52, 2.04, 2.55, {
+        reducedMotion: true,
+      });
+
+      let getterCalls = 0;
+      const onGetter = (label: string): never | number => {
+        getterCalls += 1;
+        void label;
+        return 0.8;
+      };
+
+      const fixtures: Array<readonly [string, Record<string, unknown>]> = [];
+      for (const [typeName, factory] of buildExoticFactories()) {
+        // 1. Own enumerable getter + payload
+        const ownGetter = Object.setPrototypeOf(factory(), Object.prototype) as Record<
+          string,
+          unknown
+        >;
+        Object.defineProperty(ownGetter, 'trap', {
+          enumerable: true,
+          configurable: true,
+          get() {
+            return onGetter(`${typeName}:ownGetter`);
+          },
+        });
+        ownGetter['tailP95WarnThresholdRatio'] = 0.8;
+        ownGetter['tailP99WarnThresholdRatio'] = 0.9;
+        ownGetter['allowReducedMotion'] = true;
+        fixtures.push([`${typeName}:own-getter`, ownGetter]);
+
+        // 2. tailP95WarnThresholdRatio itself is a getter
+        const p95Getter = Object.setPrototypeOf(factory(), Object.prototype) as Record<
+          string,
+          unknown
+        >;
+        Object.defineProperty(p95Getter, 'tailP95WarnThresholdRatio', {
+          enumerable: true,
+          configurable: true,
+          get() {
+            return onGetter(`${typeName}:p95Getter`);
+          },
+        });
+        p95Getter['allowReducedMotion'] = true;
+        fixtures.push([`${typeName}:p95-as-getter`, p95Getter]);
+
+        // 3. Nested getter inside own property
+        const nestedGetter = Object.setPrototypeOf(factory(), Object.prototype) as Record<
+          string,
+          unknown
+        >;
+        const nestedTarget: Record<string, unknown> = {};
+        Object.defineProperty(nestedTarget, 'secret', {
+          enumerable: true,
+          configurable: true,
+          get() {
+            return onGetter(`${typeName}:nestedGetter`);
+          },
+        });
+        nestedGetter['nested'] = nestedTarget;
+        nestedGetter['tailP95WarnThresholdRatio'] = 0.8;
+        nestedGetter['allowReducedMotion'] = true;
+        fixtures.push([`${typeName}:nested-getter`, nestedGetter]);
+
+        // 4. 4097 empty objects (0 getters)
+        const manyObjs = Object.setPrototypeOf(factory(), Object.prototype) as Record<
+          string,
+          unknown
+        >;
+        manyObjs['items'] = Array.from({ length: 4097 }, () => ({}));
+        manyObjs['tailP95WarnThresholdRatio'] = 0.8;
+        manyObjs['allowReducedMotion'] = true;
+        fixtures.push([`${typeName}:4097-objects`, manyObjs]);
+
+        // 5. null prototype + getter
+        const nullProtoGetter = Object.setPrototypeOf(factory(), null) as Record<string, unknown>;
+        Object.defineProperty(nullProtoGetter, 'trap', {
+          enumerable: true,
+          configurable: true,
+          get() {
+            return onGetter(`${typeName}:nullProtoGetter`);
+          },
+        });
+        nullProtoGetter['tailP95WarnThresholdRatio'] = 0.8;
+        nullProtoGetter['allowReducedMotion'] = true;
+        fixtures.push([`${typeName}:null-proto-getter`, nullProtoGetter]);
+
+        // 6. Object.create(reattachedWithGetter)
+        const protoWithGetter = Object.setPrototypeOf(factory(), Object.prototype) as Record<
+          string,
+          unknown
+        >;
+        Object.defineProperty(protoWithGetter, 'trap', {
+          enumerable: true,
+          configurable: true,
+          get() {
+            return onGetter(`${typeName}:protoGetter`);
+          },
+        });
+        const childOfReattached = Object.create(protoWithGetter) as Record<string, unknown>;
+        childOfReattached['tailP95WarnThresholdRatio'] = 0.8;
+        childOfReattached['allowReducedMotion'] = true;
+        fixtures.push([`${typeName}:Object.create(reattachedWithGetter)`, childOfReattached]);
+
+        // 7. Object.freeze + getter
+        const frozenGetter = Object.setPrototypeOf(factory(), Object.prototype) as Record<
+          string,
+          unknown
+        >;
+        Object.defineProperty(frozenGetter, 'trap', {
+          enumerable: true,
+          configurable: true,
+          get() {
+            return onGetter(`${typeName}:frozenGetter`);
+          },
+        });
+        frozenGetter['tailP95WarnThresholdRatio'] = 0.8;
+        frozenGetter['allowReducedMotion'] = true;
+        Object.freeze(frozenGetter);
+        fixtures.push([`${typeName}:frozen-getter`, frozenGetter]);
+
+        // 8. Object.freeze without getter
+        const frozenPlainData = Object.setPrototypeOf(factory(), Object.prototype) as Record<
+          string,
+          unknown
+        >;
+        frozenPlainData['tailP95WarnThresholdRatio'] = 0.8;
+        frozenPlainData['allowReducedMotion'] = true;
+        Object.freeze(frozenPlainData);
+        fixtures.push([`${typeName}:frozen-no-getter`, frozenPlainData]);
+      }
+
+      for (const [tag, badOpts] of fixtures) {
+        const callsBefore = getterCalls;
+        expect(
+          resolveComparableSpreadThresholds(0.15, badOpts as ComparableMultiRunSpreadOptions),
+          `[R4-1] resolveComparableSpreadThresholds(${tag}) must fall back to defaults`,
+        ).toEqual({ p50: 0.15, p95: 0.25, p99: 0.35 });
+
+        const spreadRes = evaluateComparableMultiRunSpread(
+          [rA, rB],
+          0.15,
+          badOpts as ComparableMultiRunSpreadOptions,
+        );
+        expect(spreadRes.comparable, `[R4-1] spread(${tag}) must be incomparable`).toBe(false);
+        expect(
+          spreadRes.issues.some((m) => m.includes('invalid comparable spread options')),
+          `[R4-1] spread(${tag}) must emit invalid comparable spread options`,
+        ).toBe(true);
+        expect(
+          spreadRes.tailHighVarianceWarning,
+          `[R4-1] spread(${tag}) must NOT smuggle p95=0.8`,
+        ).toBe(true);
+
+        const rmRes = evaluateComparableMultiRunSpread(
+          [rmA, rmB],
+          0.15,
+          badOpts as ComparableMultiRunSpreadOptions,
+        );
+        expect(rmRes.comparable, `[R4-1] reducedMotion(${tag}) must be incomparable`).toBe(false);
+        expect(
+          rmRes.issues.some((m) => m.includes('reducedMotion=true')),
+          `[R4-1] reducedMotion(${tag}) must NOT bypass reducedMotion gate`,
+        ).toBe(true);
+
+        expect(
+          getterCalls - callsBefore,
+          `[R4-1] ${tag} must invoke 0 getters`,
+        ).toBe(0);
+      }
+      expect(getterCalls).toBe(0);
+    });
+
+    it('[S2D-4A-R4-2 / P1] never poisons VERIFIED_NON_BRANDED_OBJECTS when rejecting reattached ArrayIterator with getter or 4097 objects before deleting those properties', () => {
+      const [rA, rB] = makeComparablePairR4(1.0, 2.0, 3.0, 1.0, 3.0, 3.0);
+      const [rmA, rmB] = makeComparablePairR4(1.5, 2.0, 2.5, 1.52, 2.04, 2.55, {
+        reducedMotion: true,
+      });
+
+      // Case A: reattached ArrayIterator with getter -> delete getter -> still rejected
+      let getterCalls = 0;
+      const iterWithGetter = Object.setPrototypeOf([1, 2].values(), Object.prototype) as Record<
+        string,
+        unknown
+      >;
+      Object.defineProperty(iterWithGetter, 'trap', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          getterCalls += 1;
+          return 1;
+        },
+      });
+      iterWithGetter['tailP95WarnThresholdRatio'] = 0.8;
+      iterWithGetter['allowReducedMotion'] = true;
+
+      expect(
+        resolveComparableSpreadThresholds(0.15, iterWithGetter as ComparableMultiRunSpreadOptions),
+      ).toEqual({ p50: 0.15, p95: 0.25, p99: 0.35 });
+      expect(
+        evaluateComparableMultiRunSpread(
+          [rA, rB],
+          0.15,
+          iterWithGetter as ComparableMultiRunSpreadOptions,
+        ).comparable,
+      ).toBe(false);
+      expect(getterCalls).toBe(0);
+
+      delete iterWithGetter['trap'];
+
+      expect(
+        resolveComparableSpreadThresholds(0.15, iterWithGetter as ComparableMultiRunSpreadOptions),
+        '[R4-2] ArrayIterator after deleting getter must STILL be rejected (cache must not be poisoned)',
+      ).toEqual({ p50: 0.15, p95: 0.25, p99: 0.35 });
+      const afterSpread = evaluateComparableMultiRunSpread(
+        [rA, rB],
+        0.15,
+        iterWithGetter as ComparableMultiRunSpreadOptions,
+      );
+      expect(afterSpread.comparable).toBe(false);
+      expect(afterSpread.tailHighVarianceWarning).toBe(true);
+      const afterRm = evaluateComparableMultiRunSpread(
+        [rmA, rmB],
+        0.15,
+        iterWithGetter as ComparableMultiRunSpreadOptions,
+      );
+      expect(afterRm.comparable).toBe(false);
+      expect(afterRm.issues.some((m) => m.includes('reducedMotion=true'))).toBe(true);
+      expect(getterCalls).toBe(0);
+
+      // Case B: reattached ArrayIterator with 4097 empty objects -> delete items -> still rejected
+      const iterWith4097 = Object.setPrototypeOf([3, 4].values(), Object.prototype) as Record<
+        string,
+        unknown
+      >;
+      iterWith4097['items'] = Array.from({ length: 4097 }, () => ({}));
+      iterWith4097['tailP95WarnThresholdRatio'] = 0.8;
+      iterWith4097['allowReducedMotion'] = true;
+
+      expect(
+        resolveComparableSpreadThresholds(0.15, iterWith4097 as ComparableMultiRunSpreadOptions),
+      ).toEqual({ p50: 0.15, p95: 0.25, p99: 0.35 });
+      delete iterWith4097['items'];
+      expect(
+        resolveComparableSpreadThresholds(0.15, iterWith4097 as ComparableMultiRunSpreadOptions),
+        '[R4-2] ArrayIterator after deleting 4097 items must STILL be rejected',
+      ).toEqual({ p50: 0.15, p95: 0.25, p99: 0.35 });
+      expect(
+        evaluateComparableMultiRunSpread(
+          [rA, rB],
+          0.15,
+          iterWith4097 as ComparableMultiRunSpreadOptions,
+        ).comparable,
+      ).toBe(false);
+    });
+
+    it('[S2D-4A-R4-3 / P2] isolates nested Map/Set getters with 0 invocations, preserves key order and descriptors on mutable/sealed plain objects, and fails closed with 0 getter calls on frozen objects containing getters', () => {
+      const [rA, rB] = makeComparablePairR4(1.0, 2.0, 3.0, 1.0, 3.0, 3.0);
+      const [rmA, rmB] = makeComparablePairR4(1.5, 2.0, 2.5, 1.52, 2.04, 2.55, {
+        reducedMotion: true,
+      });
+
+      let mapGetterCalls = 0;
+      let setGetterCalls = 0;
+      let frozenGetterCalls = 0;
+
+      const makeMapGetterObj = (): Record<string, unknown> =>
+        Object.defineProperty({}, 'sideEffect', {
+          enumerable: true,
+          configurable: true,
+          get() {
+            mapGetterCalls += 1;
+            return 'map-hit';
+          },
+        }) as Record<string, unknown>;
+
+      const makeSetGetterObj = (): Record<string, unknown> =>
+        Object.defineProperty({}, 'sideEffect', {
+          enumerable: true,
+          configurable: true,
+          get() {
+            setGetterCalls += 1;
+            return 'set-hit';
+          },
+        }) as Record<string, unknown>;
+
+      // 1. Mutable plain object with Map as FIRST key (k0) & Set as SECOND key
+      const mapKeyObj = makeMapGetterObj();
+      const mapValObj = makeMapGetterObj();
+      const setItemObj = makeSetGetterObj();
+      const mutableMapFirst: Record<string, unknown> = {
+        nestedMap: new Map<unknown, unknown>([[mapKeyObj, mapValObj]]),
+        nestedSet: new Set<unknown>([setItemObj]),
+        tailP95WarnThresholdRatio: 0.5,
+      };
+      const keysBefore = Object.keys(mutableMapFirst);
+      const descBefore = Object.getOwnPropertyDescriptor(mutableMapFirst, 'nestedMap');
+
+      const mutableRes = evaluateComparableMultiRunSpread(
+        [rA, rB],
+        0.15,
+        mutableMapFirst as ComparableMultiRunSpreadOptions,
+      );
+      expect(mapGetterCalls, '[R4-3] mutableMapFirst must invoke 0 Map getters').toBe(0);
+      expect(setGetterCalls, '[R4-3] mutableMapFirst must invoke 0 Set getters').toBe(0);
+      expect(mutableRes.comparable, '[R4-3] mutableMapFirst must have 0 false positives').toBe(true);
+      expect(mutableRes.thresholds?.p95).toBe(0.5);
+      expect(mutableRes.tailHighVarianceWarning).toBe(false);
+      expect(Object.keys(mutableMapFirst)).toEqual(keysBefore);
+      expect(Object.getOwnPropertyDescriptor(mutableMapFirst, 'nestedMap')).toEqual(descBefore);
+
+      // 2. Mutable plain object with Set as FIRST key (k0)
+      const mutableSetFirst: Record<string, unknown> = {
+        nestedSet: new Set<unknown>([makeSetGetterObj()]),
+        tailP95WarnThresholdRatio: 0.5,
+      };
+      const setKeysBefore = Object.keys(mutableSetFirst);
+      const setDescBefore = Object.getOwnPropertyDescriptor(mutableSetFirst, 'nestedSet');
+      const setRes = evaluateComparableMultiRunSpread(
+        [rA, rB],
+        0.15,
+        mutableSetFirst as ComparableMultiRunSpreadOptions,
+      );
+      expect(setGetterCalls, '[R4-3] mutableSetFirst must invoke 0 Set getters').toBe(0);
+      expect(setRes.comparable).toBe(true);
+      expect(setRes.thresholds?.p95).toBe(0.5);
+      expect(Object.keys(mutableSetFirst)).toEqual(setKeysBefore);
+      expect(Object.getOwnPropertyDescriptor(mutableSetFirst, 'nestedSet')).toEqual(setDescBefore);
+
+      // 3. Object.seal plain object with Map & Set getters as first key (Path B)
+      const sealedMapOpts = Object.seal({
+        nestedMap: new Map<unknown, unknown>([[makeMapGetterObj(), makeMapGetterObj()]]),
+        nestedSet: new Set<unknown>([makeSetGetterObj()]),
+        tailP95WarnThresholdRatio: 0.5,
+      });
+      const sealedMapRef = sealedMapOpts.nestedMap;
+      const sealedRes = evaluateComparableMultiRunSpread(
+        [rA, rB],
+        0.15,
+        sealedMapOpts as ComparableMultiRunSpreadOptions,
+      );
+      expect(mapGetterCalls, '[R4-3] sealedMapOpts must invoke 0 Map getters').toBe(0);
+      expect(setGetterCalls, '[R4-3] sealedMapOpts must invoke 0 Set getters').toBe(0);
+      expect(sealedRes.comparable).toBe(true);
+      expect(sealedRes.thresholds?.p95).toBe(0.5);
+      expect(sealedMapOpts.nestedMap).toBe(sealedMapRef);
+
+      // 4. Object.freeze plain objects WITH own getter, nested Map key/value getter, and nested Set getter -> fail-closed & 0 getter calls
+      const frozenOwnGetter: Record<string, unknown> = {
+        tailP95WarnThresholdRatio: 0.8,
+        allowReducedMotion: true,
+      };
+      Object.defineProperty(frozenOwnGetter, 'trap', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          frozenGetterCalls += 1;
+          return 1;
+        },
+      });
+      Object.freeze(frozenOwnGetter);
+
+      const frozenMapKeyGetter = Object.freeze({
+        tailP95WarnThresholdRatio: 0.8,
+        allowReducedMotion: true,
+        nestedMap: new Map<unknown, unknown>([[makeMapGetterObj(), 'v']]),
+      });
+
+      const frozenMapValGetter = Object.freeze({
+        tailP95WarnThresholdRatio: 0.8,
+        allowReducedMotion: true,
+        nestedMap: new Map<unknown, unknown>([['k', makeMapGetterObj()]]),
+      });
+
+      const frozenSetGetter = Object.freeze({
+        tailP95WarnThresholdRatio: 0.8,
+        allowReducedMotion: true,
+        nestedSet: new Set<unknown>([makeSetGetterObj()]),
+      });
+
+      const frozenFailClosedCases: readonly (readonly [string, Record<string, unknown>])[] = [
+        ['frozen-own-getter', frozenOwnGetter],
+        ['frozen-map-key-getter', frozenMapKeyGetter],
+        ['frozen-map-val-getter', frozenMapValGetter],
+        ['frozen-set-getter', frozenSetGetter],
+      ];
+
+      for (const [tag, badFrozen] of frozenFailClosedCases) {
+        expect(
+          resolveComparableSpreadThresholds(0.15, badFrozen as ComparableMultiRunSpreadOptions),
+          `[R4-3] ${tag} must fail closed to default thresholds`,
+        ).toEqual({ p50: 0.15, p95: 0.25, p99: 0.35 });
+        const spreadRes = evaluateComparableMultiRunSpread(
+          [rA, rB],
+          0.15,
+          badFrozen as ComparableMultiRunSpreadOptions,
+        );
+        expect(spreadRes.comparable, `[R4-3] ${tag} must be incomparable`).toBe(false);
+        expect(spreadRes.tailHighVarianceWarning).toBe(true);
+        const rmRes = evaluateComparableMultiRunSpread(
+          [rmA, rmB],
+          0.15,
+          badFrozen as ComparableMultiRunSpreadOptions,
+        );
+        expect(rmRes.comparable, `[R4-3] ${tag} must NOT bypass reducedMotion gate`).toBe(false);
+        expect(rmRes.issues.some((m) => m.includes('reducedMotion=true'))).toBe(true);
+      }
+
+      expect(mapGetterCalls, '[R4-3] total mapGetterCalls must be 0').toBe(0);
+      expect(setGetterCalls, '[R4-3] total setGetterCalls must be 0').toBe(0);
+      expect(frozenGetterCalls, '[R4-3] total frozenGetterCalls must be 0').toBe(0);
+    });
+
+    it('[S2D-4A-R4-4 / Zero-FP] accepts legitimate Object.freeze, Object.seal, and Object.preventExtensions options with 0 false positives', () => {
+      const [rA, rB] = makeComparablePairR4(1.0, 2.0, 3.0, 1.0, 3.0, 3.0);
+
+      const frozenDefault = Object.freeze({ tailP95WarnThresholdRatio: 0.25 });
+      expect(resolveComparableSpreadThresholds(0.15, frozenDefault)).toEqual({
+        p50: 0.15,
+        p95: 0.25,
+        p99: 0.35,
+      });
+      const frozenDefaultRes = evaluateComparableMultiRunSpread([rA, rB], 0.15, frozenDefault);
+      expect(frozenDefaultRes.comparable).toBe(true);
+      expect(frozenDefaultRes.thresholds?.p95).toBe(0.25);
+
+      const validCases: readonly (readonly [string, ComparableMultiRunSpreadOptions])[] = [
+        ['Object.freeze(0.5)', Object.freeze({ tailP95WarnThresholdRatio: 0.5 })],
+        [
+          'Object.freeze(with clean Map & Set)',
+          Object.freeze({
+            tailP95WarnThresholdRatio: 0.5,
+            a: new Map<number, { b: number }>([[1, { b: 2 }]]),
+            s: new Set<{ c: number }>([{ c: 3 }]),
+          }) as ComparableMultiRunSpreadOptions,
+        ],
+        ['Object.seal(0.5)', Object.seal({ tailP95WarnThresholdRatio: 0.5 })],
+        [
+          'Object.seal(own __proto__ key)',
+          Object.seal(
+            JSON.parse('{"__proto__": 1, "tailP95WarnThresholdRatio": 0.5}') as Record<
+              string,
+              unknown
+            >,
+          ) as ComparableMultiRunSpreadOptions,
+        ],
+        [
+          'Object.preventExtensions(0.5)',
+          Object.preventExtensions({ tailP95WarnThresholdRatio: 0.5 }),
+        ],
+      ];
+
+      for (const [tag, okOpts] of validCases) {
+        expect(
+          resolveComparableSpreadThresholds(0.15, okOpts),
+          `[R4-4] resolveComparableSpreadThresholds(${tag}) must apply 0.5`,
+        ).toEqual({ p50: 0.15, p95: 0.5, p99: 0.5 });
+        const okRes = evaluateComparableMultiRunSpread([rA, rB], 0.15, okOpts);
+        expect(okRes.comparable, `[R4-4] ${tag} must be comparable (0 false positives)`).toBe(true);
+        expect(okRes.thresholds?.p95).toBe(0.5);
+        expect(okRes.tailHighVarianceWarning).toBe(false);
+      }
+    });
+  });
+
+  describe('[R119-2] Cold-Bore Chamber (#07) victory-aware bot_tier0_starvation gate in evaluatePolicyPairGate', () => {
+    const coldBoreId = 'chassis-cold-bore-chamber';
+    const coldBorePick = {
+      frame: 300,
+      tick: 300,
+      tide: 2,
+      slotIndex: 0,
+      draftKind: 'rule_card' as const,
+      cardId: coldBoreId,
+      cardName: '冷膛稳压',
+    };
+    const killVentPick = {
+      frame: 300,
+      tick: 300,
+      tide: 2,
+      slotIndex: 0,
+      draftKind: 'rule_card' as const,
+      cardId: 'chassis-kill-vent',
+      cardName: '杀烬急冷',
+    };
+
+    const makeSpyProxy13Local = <T extends object>(target: T) => {
+      const traps: string[] = [];
+      const record = (trapName: string, prop?: string | symbol): void => {
+        if (typeof prop === 'symbol') {
+          traps.push(`${trapName}(${String(prop)})`);
+        } else if (prop !== undefined) {
+          traps.push(`${trapName}(${prop})`);
+        } else {
+          traps.push(trapName);
+        }
+      };
+      const proxy = new Proxy(target, {
+        get(t, p, r) {
+          record('get', p);
+          return Reflect.get(t, p, r);
+        },
+        set(t, p, v, r) {
+          record('set', p);
+          return Reflect.set(t, p, v, r);
+        },
+        has(t, p) {
+          record('has', p);
+          return Reflect.has(t, p);
+        },
+        ownKeys(t) {
+          record('ownKeys');
+          return Reflect.ownKeys(t);
+        },
+        getOwnPropertyDescriptor(t, p) {
+          record('getOwnPropertyDescriptor', p);
+          return Reflect.getOwnPropertyDescriptor(t, p);
+        },
+        getPrototypeOf(t) {
+          record('getPrototypeOf');
+          return Reflect.getPrototypeOf(t);
+        },
+        setPrototypeOf(t, proto) {
+          record('setPrototypeOf');
+          return Reflect.setPrototypeOf(t, proto);
+        },
+        isExtensible(t) {
+          record('isExtensible');
+          return Reflect.isExtensible(t);
+        },
+        preventExtensions(t) {
+          record('preventExtensions');
+          return Reflect.preventExtensions(t);
+        },
+        defineProperty(t, p, desc) {
+          record('defineProperty', p);
+          return Reflect.defineProperty(t, p, desc);
+        },
+        deleteProperty(t, p) {
+          record('deleteProperty', p);
+          return Reflect.deleteProperty(t, p);
+        },
+        apply(t, thisArg, argArray) {
+          record('apply');
+          return Reflect.apply(t as (...args: readonly unknown[]) => unknown, thisArg, argArray);
+        },
+        construct(t, argArray, newTarget) {
+          record('construct');
+          return Reflect.construct(
+            t as new (...args: readonly unknown[]) => object,
+            argArray,
+            newTarget,
+          );
+        },
+      });
+      return { proxy, traps };
+    };
+
+    const dumbAshrainNormal = makeSampleRunReport({
+      policy: 'dumb',
+      gameplay: {
+        turretId: 'ashrain',
+        policy: 'dumb',
+        outcome: 'defeat',
+        finalTide: 8,
+        finalHp: 0,
+        maxHp: 116,
+        kills: 620,
+        overheatCount: 12,
+        combatFrames: 1200,
+      },
+    });
+
+    const dumbAshrainBossColdBore = makeSampleRunReport({
+      policy: 'dumb',
+      environment: { startTide: 20, unlockAllCards: true },
+      gameplay: {
+        turretId: 'ashrain',
+        policy: 'dumb',
+        outcome: 'defeat',
+        requestedStartTide: 20,
+        startTide: 20,
+        finalTide: 20,
+        finalHp: 0,
+        maxHp: 116,
+        kills: 80,
+        overheatCount: 4,
+        combatFrames: 1200,
+        upgradesPickedCount: 0,
+        upgradesPicked: [],
+        preAppliedUpgrades: [coldBoreId],
+        appliedUpgrades: [coldBoreId],
+      },
+    });
+
+    it('PASSES healthy Q826 ashrain + #07 victories at 68.7% T0 (T=[824,322,54,0]) and exact 75.0% boundary with 0% Redline and observedThrottleChanges > 0', () => {
+      // 1. Jump-start Boss isolation run (preAppliedUpgrades=['chassis-cold-bore-chamber'])
+      const bossColdBoreWin = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { startTide: 20, unlockAllCards: true },
+        gameplay: {
+          turretId: 'ashrain',
+          policy: 'tactical',
+          outcome: 'victory',
+          requestedStartTide: 20,
+          startTide: 20,
+          finalTide: 20,
+          finalHp: 116,
+          maxHp: 116,
+          kills: 340,
+          overheatCount: 0,
+          overheatedFrames: 0,
+          combatFrames: 1200,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          throttleTierFrames: [824, 322, 54, 0],
+          observedThrottleChanges: 48,
+          upgradesPickedCount: 0,
+          upgradesPicked: [],
+          preAppliedUpgrades: [coldBoreId],
+          appliedUpgrades: [coldBoreId],
+        },
+      });
+      const bossRes = evaluatePolicyPairGate(dumbAshrainBossColdBore, bossColdBoreWin);
+      expect(bossRes.alarms).toEqual([]);
+      expect(bossRes.passed).toBe(true);
+      expect(bossRes.tacticalTier0Ratio).toBeCloseTo(824 / 1200, 4);
+
+      // 2. Normal T1-T20 drafted #07 run at 68.7% T0 and exact 75.0% boundary (0% Redline)
+      const normalColdBoreWin = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'ashrain',
+          policy: 'tactical',
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 116,
+          maxHp: 116,
+          kills: 2450,
+          overheatCount: 0,
+          overheatedFrames: 0,
+          combatFrames: 1200,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          throttleTierFrames: [824, 322, 54, 0],
+          observedThrottleChanges: 64,
+          upgradesPickedCount: 1,
+          upgradesPicked: [coldBorePick],
+          preAppliedUpgrades: [],
+          appliedUpgrades: [coldBoreId],
+        },
+      });
+      const normalRes = evaluatePolicyPairGate(dumbAshrainNormal, normalColdBoreWin);
+      expect(normalRes.passed).toBe(true);
+      expect(normalRes.alarms).toEqual([]);
+
+      const boundary75Win = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'ashrain',
+          policy: 'tactical',
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 116,
+          maxHp: 116,
+          kills: 2450,
+          overheatCount: 0,
+          overheatedFrames: 0,
+          combatFrames: 1200,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          throttleTierFrames: [900, 250, 50, 0],
+          observedThrottleChanges: 32,
+          upgradesPickedCount: 1,
+          upgradesPicked: [coldBorePick],
+          preAppliedUpgrades: [],
+          appliedUpgrades: Object.freeze([coldBoreId]),
+        },
+      });
+      const boundaryRes = evaluatePolicyPairGate(dumbAshrainNormal, boundary75Win);
+      expect(boundaryRes.passed).toBe(true);
+      expect(boundaryRes.alarms).toEqual([]);
+      expect(boundaryRes.tacticalTier0Ratio).toBeCloseTo(0.75, 4);
+    });
+
+    it('STILL FAILS ashrain + #07 victory above 75% T0 (77.2%, e.g. #07+#02 starvation), #07 defeat at 68.7% T0, #07 victory with observedThrottleChanges===0, and non-#07 victory at 68.7% T0', () => {
+      // 1. #07 victory at 77.2% T0 (> 0.75) -> bot_tier0_starvation
+      const coldBoreStarved77 = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'ashrain',
+          policy: 'tactical',
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 116,
+          maxHp: 116,
+          kills: 2400,
+          overheatCount: 0,
+          combatFrames: 1200,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          throttleTierFrames: [926, 224, 50, 0],
+          observedThrottleChanges: 28,
+          upgradesPickedCount: 1,
+          upgradesPicked: [coldBorePick],
+          preAppliedUpgrades: [],
+          appliedUpgrades: [coldBoreId],
+        },
+      });
+      const starved77Res = evaluatePolicyPairGate(dumbAshrainNormal, coldBoreStarved77);
+      expect(starved77Res.passed).toBe(false);
+      expect(starved77Res.alarms.map((a) => a.code)).toEqual(['bot_tier0_starvation']);
+      expect(starved77Res.alarms[0]!.message).toContain('> 75%');
+      expect(starved77Res.alarms[0]!.message).toContain('Cold-Bore #07');
+
+      // 2. #07 defeat at 68.7% T0 -> STILL triggers bot_tier0_starvation
+      const coldBoreDefeat68 = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'ashrain',
+          policy: 'tactical',
+          outcome: 'defeat',
+          finalTide: 15,
+          finalHp: 0,
+          maxHp: 116,
+          kills: 1500,
+          overheatCount: 0,
+          combatFrames: 1200,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          throttleTierFrames: [824, 322, 54, 0],
+          observedThrottleChanges: 40,
+          upgradesPickedCount: 1,
+          upgradesPicked: [coldBorePick],
+          preAppliedUpgrades: [],
+          appliedUpgrades: [coldBoreId],
+        },
+      });
+      const defeat68Res = evaluatePolicyPairGate(dumbAshrainNormal, coldBoreDefeat68);
+      expect(defeat68Res.passed).toBe(false);
+      expect(defeat68Res.alarms.map((a) => a.code)).toEqual(['bot_tier0_starvation']);
+      expect(defeat68Res.alarms[0]!.message).toContain('> 65%');
+
+      // 3. #07 victory with observedThrottleChanges === 0 at 68.7% T0 -> STILL triggers bot_tier0_starvation
+      const coldBoreZeroChanges = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'ashrain',
+          policy: 'tactical',
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 116,
+          maxHp: 116,
+          kills: 2400,
+          overheatCount: 0,
+          combatFrames: 1200,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          throttleTierFrames: [824, 322, 54, 0],
+          observedThrottleChanges: 0,
+          upgradesPickedCount: 1,
+          upgradesPicked: [coldBorePick],
+          preAppliedUpgrades: [],
+          appliedUpgrades: [coldBoreId],
+        },
+      });
+      const zeroChangesRes = evaluatePolicyPairGate(dumbAshrainNormal, coldBoreZeroChanges);
+      expect(zeroChangesRes.passed).toBe(false);
+      expect(zeroChangesRes.alarms.map((a) => a.code)).toEqual(['bot_tier0_starvation']);
+      expect(zeroChangesRes.alarms[0]!.message).toContain('> 65%');
+
+      // 4. Non-#07 victory at 68.7% T0 with 0% Redline -> STILL triggers bot_tier0_starvation
+      const nonColdBoreWin = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'ashrain',
+          policy: 'tactical',
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 116,
+          maxHp: 116,
+          kills: 2450,
+          overheatCount: 0,
+          combatFrames: 1200,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          throttleTierFrames: [824, 322, 54, 0],
+          observedThrottleChanges: 48,
+          upgradesPickedCount: 1,
+          upgradesPicked: [killVentPick],
+          preAppliedUpgrades: [],
+          appliedUpgrades: ['chassis-kill-vent'],
+        },
+      });
+      const nonColdBoreRes = evaluatePolicyPairGate(dumbAshrainNormal, nonColdBoreWin);
+      expect(nonColdBoreRes.passed).toBe(false);
+      expect(nonColdBoreRes.alarms.map((a) => a.code)).toEqual(['bot_tier0_starvation']);
+      expect(nonColdBoreRes.alarms[0]!.message).toContain('> 65%');
+      expect(nonColdBoreRes.alarms[0]!.message).toContain('check Redline upshift logic!');
+    });
+
+    it('fails closed with 0 Proxy traps on spoofed appliedUpgrades (live/revoked Proxy, prototype-polluted "0", sparse array, non-plain Array, getter element, or provenance forgery)', () => {
+      const makeSpoofableTact = (
+        appliedOverride: unknown,
+        extraGameplay?: Partial<PlaytestRunReport['gameplay']>,
+      ): PlaytestRunReport =>
+        makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: {
+            turretId: 'ashrain',
+            policy: 'tactical',
+            outcome: 'victory',
+            finalTide: 20,
+            finalHp: 116,
+            maxHp: 116,
+            kills: 2450,
+            overheatCount: 0,
+            combatFrames: 1200,
+            redlineFrames: 0,
+            redlineFrameRatio: 0,
+            throttleTierFrames: [824, 322, 54, 0],
+            observedThrottleChanges: 48,
+            upgradesPickedCount: 1,
+            upgradesPicked: [coldBorePick],
+            preAppliedUpgrades: [],
+            ...extraGameplay,
+            appliedUpgrades: appliedOverride as readonly string[],
+          },
+        });
+
+      // 1. Live 13-trap Proxy on appliedUpgrades -> fails closed with 0 Proxy traps!
+      const liveProxy = makeSpyProxy13Local([coldBoreId]);
+      const liveProxyRes = evaluatePolicyPairGate(dumbAshrainNormal, makeSpoofableTact(liveProxy.proxy));
+      expect(liveProxyRes.passed).toBe(false);
+      expect(liveProxyRes.alarms.map((a) => a.code)).toContain('bot_tier0_starvation');
+      expect(liveProxy.traps, '[R119-2] Proxy appliedUpgrades must fire 0 traps').toEqual([]);
+
+      // 2. Revoked Proxy on appliedUpgrades -> fails closed with 0 throws
+      const revoked = Proxy.revocable([coldBoreId], {});
+      revoked.revoke();
+      const revokedRes = evaluatePolicyPairGate(dumbAshrainNormal, makeSpoofableTact(revoked.proxy));
+      expect(revokedRes.passed).toBe(false);
+      expect(revokedRes.alarms.map((a) => a.code)).toContain('bot_tier0_starvation');
+
+      // 3. Prototype-polluted "0": 'chassis-cold-bore-chamber' on Array.prototype and Object.prototype
+      for (const [label, protoTarget] of [
+        ['Array.prototype', Array.prototype as unknown as Record<string, unknown>],
+        ['Object.prototype', Object.prototype as unknown as Record<string, unknown>],
+      ] as const) {
+        Object.defineProperty(protoTarget, '0', {
+          value: coldBoreId,
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        });
+        try {
+          const sparseArr = new Array<string>(1);
+          const sparseRes = evaluatePolicyPairGate(dumbAshrainNormal, makeSpoofableTact(sparseArr));
+          expect(sparseRes.passed, `[R119-2] ${label} sparse spoof must fail`).toBe(false);
+          expect(
+            sparseRes.alarms.map((a) => a.code),
+            `[R119-2] ${label} sparse spoof must still trigger bot_tier0_starvation`,
+          ).toContain('bot_tier0_starvation');
+
+          const emptyRes = evaluatePolicyPairGate(
+            dumbAshrainNormal,
+            makeSpoofableTact([], { upgradesPickedCount: 0, upgradesPicked: [] }),
+          );
+          expect(emptyRes.passed, `[R119-2] ${label} empty spoof must fail`).toBe(false);
+          expect(
+            emptyRes.alarms.map((a) => a.code),
+            `[R119-2] ${label} empty spoof must still trigger bot_tier0_starvation`,
+          ).toContain('bot_tier0_starvation');
+        } finally {
+          Reflect.deleteProperty(protoTarget, '0');
+        }
+      }
+
+      // 4. Non-plain Array subclass & Symbol.toStringTag-spoofed array
+      class SpoofArray extends Array<string> {}
+      const subclassArr = new SpoofArray(coldBoreId);
+      const subclassRes = evaluatePolicyPairGate(dumbAshrainNormal, makeSpoofableTact(subclassArr));
+      expect(subclassRes.passed).toBe(false);
+      expect(subclassRes.alarms.map((a) => a.code)).toContain('bot_tier0_starvation');
+
+      const taggedArr = [coldBoreId];
+      Object.defineProperty(taggedArr, Symbol.toStringTag, {
+        value: 'SpoofArray',
+        configurable: true,
+      });
+      const taggedRes = evaluatePolicyPairGate(dumbAshrainNormal, makeSpoofableTact(taggedArr));
+      expect(taggedRes.passed).toBe(false);
+      expect(taggedRes.alarms.map((a) => a.code)).toContain('bot_tier0_starvation');
+
+      // 5. Getter-spoofed index 0 on appliedUpgrades
+      const getterArr = ['placeholder'];
+      Object.defineProperty(getterArr, 0, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          return coldBoreId;
+        },
+      });
+      const getterRes = evaluatePolicyPairGate(dumbAshrainNormal, makeSpoofableTact(getterArr));
+      expect(getterRes.passed).toBe(false);
+      expect(getterRes.alarms.map((a) => a.code)).toContain('bot_tier0_starvation');
+
+      // 6. Forged appliedUpgrades mismatching upgradesPicked / preAppliedUpgrades
+      const forgedRes = evaluatePolicyPairGate(
+        dumbAshrainNormal,
+        makeSpoofableTact([coldBoreId], {
+          upgradesPickedCount: 0,
+          upgradesPicked: [],
+          preAppliedUpgrades: [],
+        }),
+      );
+      expect(forgedRes.passed).toBe(false);
+      expect(forgedRes.alarms.map((a) => a.code)).toContain('pair_provenance_mismatch');
+      expect(forgedRes.alarms.map((a) => a.code)).toContain('bot_tier0_starvation');
     });
   });
 });

@@ -825,6 +825,25 @@ export function measureTimerResolutionMs(now: () => number): number {
  *    and executes strictly OUTSIDE the measured `tWorkStart..tAfter` frame-work window.
  */
 export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string {
+  const tidebringerIdByName: Record<string, string> = {};
+  const tidebringerIdByTide: Record<string, string> = {};
+  const tidebringerIdsSorted = Object.keys(TIDEBRINGER_BY_ID).sort();
+  for (let i = 0; i < tidebringerIdsSorted.length; i += 1) {
+    const tbId = tidebringerIdsSorted[i] as keyof typeof TIDEBRINGER_BY_ID | undefined;
+    if (!tbId) {
+      continue;
+    }
+    const def = TIDEBRINGER_BY_ID[tbId];
+    if (!def) {
+      continue;
+    }
+    if (typeof def.name === 'string' && def.name.length > 0) {
+      tidebringerIdByName[def.name] = def.id;
+    }
+    if (typeof def.tideNumber === 'number' && Number.isSafeInteger(def.tideNumber)) {
+      tidebringerIdByTide[String(def.tideNumber)] = def.id;
+    }
+  }
   const serializedConfig = JSON.stringify({
     mode: config.mode,
     turretId: config.turretId,
@@ -848,6 +867,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     metaBackupKey: config.metaSeed.backupKey,
     metaSerializedEnvelope: config.metaSeed.serializedEnvelope,
     botCardConstants: readLiveBotCardConstants(),
+    tidebringerIdByName,
+    tidebringerIdByTide,
   });
 
   const embeddedBotPolicyFactory = createBotPolicyRuntime.toString();
@@ -1214,6 +1235,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   const peakConcurrentByTide = Object.create(null);
   const tideTimelineMap = new Map();
   const bossEncounterMap = new Map();
+  const bossKindByTide = new Map();
 
   const rafDtMs = [];
   const frameWorkMs = [];
@@ -2422,12 +2444,54 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     return typeof name === 'string' && name.length > 0 && name !== GENERIC_BOSS_TITLE;
   }
 
+  function isEligibleMeasuredDefeatAsher(a, allowBossForDefeat, filterToSeenAshers) {
+    if (!a || !(a.hp > 0)) {
+      return false;
+    }
+    if (a.isBoss) {
+      // [R114-2B] Unify buildDeathContext, hasMeasuredDefeatAshers, and defeat-frame Boss closure:
+      // once this tide already has a measured undefeated bossEncounterMap entry (including one
+      // created via boss.barVisible before boss.id entered seenAsherIds), any live Boss entity on
+      // the defeat frame belongs to that encounter even if its id has not yet entered seenAsherIds.
+      return allowBossForDefeat;
+    }
+    if (filterToSeenAshers) {
+      return typeof a.id === 'number' && Number.isFinite(a.id) && seenAsherIds.has(a.id);
+    }
+    return true;
+  }
+
+  function resolveEncounterBossKind(tide, bossName) {
+    const recorded = bossKindByTide.get(tide);
+    if (typeof recorded === 'string' && recorded.length > 0) {
+      return recorded;
+    }
+    if (
+      typeof bossName === 'string' &&
+      bossName.length > 0 &&
+      cfg.tidebringerIdByName &&
+      Object.prototype.hasOwnProperty.call(cfg.tidebringerIdByName, bossName)
+    ) {
+      return cfg.tidebringerIdByName[bossName];
+    }
+    const tideKey = String(tide);
+    if (
+      cfg.tidebringerIdByTide &&
+      Object.prototype.hasOwnProperty.call(cfg.tidebringerIdByTide, tideKey)
+    ) {
+      return cfg.tidebringerIdByTide[tideKey];
+    }
+    return 'tidebringer-boss';
+  }
+
   function buildDeathContext(
     sourceT,
     defeatTick,
     defeatTide,
     allowMeasuredEntities,
     filterToSeenAshers,
+    preserveUndefeatedEmptyBoss = false,
+    outSyncedBossKinds = null,
   ) {
     const defeatEnc = bossEncounterMap.get(defeatTide);
     const allowBossForDefeat =
@@ -2442,12 +2506,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       const a = ashers[i];
       if (!a || !(a.hp > 0)) continue;
       rawAliveCount += 1;
-      if (filterToSeenAshers) {
-        if (typeof a.id !== 'number' || !Number.isFinite(a.id) || !seenAsherIds.has(a.id)) {
-          continue;
-        }
-      }
-      if (a.isBoss && !allowBossForDefeat) {
+      if (!isEligibleMeasuredDefeatAsher(a, allowBossForDefeat, filterToSeenAshers)) {
         continue;
       }
       alive.push(a);
@@ -2460,7 +2519,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
     alive.sort((a, b) => {
       if (b.simY !== a.simY) return b.simY - a.simY;
-      return a.id - b.id;
+      const aId = typeof a.id === 'number' && Number.isFinite(a.id) ? a.id : 0;
+      const bId = typeof b.id === 'number' && Number.isFinite(b.id) ? b.id : 0;
+      return aId - bId;
     });
 
     const nearDefenseLineTop5 = [];
@@ -2488,7 +2549,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         : 0;
     const bossAlive =
       allowBossForDefeat &&
-      (bossAsher !== null || Boolean(sourceT.boss && sourceT.boss.barVisible));
+      (bossAsher !== null ||
+        Boolean(sourceT.boss && sourceT.boss.barVisible) ||
+        Boolean(preserveUndefeatedEmptyBoss));
     const bossHpRatio = !bossAlive
       ? null
       : bossAsher &&
@@ -2498,9 +2561,14 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           typeof bossAsher.hp === 'number' &&
           Number.isFinite(bossAsher.hp)
         ? roundPositiveHpRatio(bossAsher.hp / bossAsher.maxHp)
-        : sourceT.boss && sourceT.boss.barVisible && Number.isFinite(sourceT.boss.hpRatio)
+        : sourceT.boss &&
+            sourceT.boss.barVisible &&
+            Number.isFinite(sourceT.boss.hpRatio) &&
+            sourceT.boss.hpRatio > 0
           ? roundPositiveHpRatio(sourceT.boss.hpRatio)
-          : null;
+          : defeatEnc && Number.isFinite(defeatEnc.minHpRatio) && defeatEnc.minHpRatio > 0
+            ? roundPositiveHpRatio(defeatEnc.minHpRatio)
+            : 0.0001;
 
     const resolvedDeathBossName = !bossAlive
       ? null
@@ -2513,6 +2581,16 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
             : isSpecificBossName(bossDisplayName)
               ? bossDisplayName
               : GENERIC_BOSS_TITLE;
+
+    let syntheticBossCount = 0;
+    if (bossAlive && bossAsher === null && alive.length === 0) {
+      const fallbackBossKind = resolveEncounterBossKind(defeatTide, resolvedDeathBossName);
+      activeByKind[fallbackBossKind] = (activeByKind[fallbackBossKind] ?? 0) + 1;
+      syntheticBossCount = 1;
+      if (outSyncedBossKinds) {
+        outSyncedBossKinds.add(fallbackBossKind);
+      }
+    }
 
     const hordeActiveCount =
       allowMeasuredEntities &&
@@ -2538,7 +2616,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         turret && typeof turret.throttleTier === 'number' && Number.isFinite(turret.throttleTier)
           ? Math.max(0, Math.min(3, Math.trunc(turret.throttleTier)))
           : 1,
-      activeAsherCount: Math.max(alive.length, hordeActiveCount),
+      activeAsherCount: Math.max(alive.length + syntheticBossCount, hordeActiveCount),
       reserveCount,
       activeByKind: { ...activeByKind },
       nearDefenseLineTop5,
@@ -2710,20 +2788,107 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         const defeatEncForSource = bossEncounterMap.get(t.tide);
         const allowBossForDefeat =
           bossEncountered && Boolean(defeatEncForSource && !defeatEncForSource.defeated);
-        const hasMeasuredDefeatAshers =
-          Array.isArray(t.ashers) &&
-          t.ashers.some(
-            (a) =>
-              Boolean(a && a.hp > 0) &&
-              typeof a.id === 'number' &&
-              Number.isFinite(a.id) &&
-              seenAsherIds.has(a.id) &&
-              (!a.isBoss || allowBossForDefeat),
-          );
-        const useDefeatFrame = hasMeasuredDefeatAshers || lastPreDefeatTelemetry === null;
-        const ctxSource = useDefeatFrame ? t : lastPreDefeatTelemetry;
-        deathContext = buildDeathContext(ctxSource, t.tick, t.tide, true, useDefeatFrame);
-        // [R109-1 / R112-2] Defeat-entry frames are excluded from isActiveMeasuredFrame, so a same-tick
+        const defeatAshers = Array.isArray(t.ashers) ? t.ashers : [];
+        const hasMeasuredDefeatAshers = defeatAshers.some((a) =>
+          isEligibleMeasuredDefeatAsher(a, allowBossForDefeat, true),
+        );
+        const defeatKillDelta =
+          Number.isFinite(t.kills) && Number.isFinite(prevKills)
+            ? Math.max(0, t.kills - prevKills)
+            : 0;
+        const sameTidePreDefeat =
+          lastPreDefeatTelemetry !== null && lastPreDefeatTelemetry.tide === t.tide
+            ? lastPreDefeatTelemetry
+            : null;
+        let emptyDefeatBossKilled = false;
+        if (
+          !hasMeasuredDefeatAshers &&
+          allowBossForDefeat &&
+          !(t.boss && t.boss.barVisible)
+        ) {
+          // [R114-2A / H3A-R1-1 / H3A-R1-2 / H3A-R1-3] In the real 60Hz engine, 2+ escorts can
+          // breach in the same tick (e.g. hp=12 taking 8+8 or aegisReady blocking the first breach
+          // before the second kills the turret) or across ticks at tpf=2 and leave sim.ashers
+          // without incrementing kills, whereas a Boss never leaves sim.ashers without incrementing
+          // kills (run_end resets bossPresentation barVisible/deathFxActive without clearing
+          // sim.ashers). Require deterministic boss.deathFxActive OR defeatKillDelta >=
+          // Math.max(1, prevBossCount) from sameTidePreDefeat so zero-kill snapshot resets
+          // (killDelta === 0) and dual-Boss partial kills (killDelta < prevBossCount) remain
+          // blocked while multi-escort breaches never resurrect a killed Boss.
+          const bossDeathFxActive = Boolean(t.boss && t.boss.deathFxActive);
+          let prevBossCount = 0;
+          if (sameTidePreDefeat !== null && Array.isArray(sameTidePreDefeat.ashers)) {
+            for (let i = 0; i < sameTidePreDefeat.ashers.length; i += 1) {
+              const pa = sameTidePreDefeat.ashers[i];
+              if (!pa || !(pa.hp > 0)) continue;
+              if (pa.isBoss) {
+                prevBossCount += 1;
+              }
+            }
+          }
+          const neededKillsForEmptyBossDefeat = Math.max(1, prevBossCount);
+          emptyDefeatBossKilled =
+            bossDeathFxActive || defeatKillDelta >= neededKillsForEmptyBossDefeat;
+        }
+        // [H3A-R2-1] When the tide already has an undefeated Boss encounter (e.g. established in
+        // same-tide boss_intro after an earlier bossless combat frame), never fall back to a
+        // bossless sameTidePreDefeat snapshot; use the defeat frame with preserveUndefeatedEmptyBoss
+        // so deathContext.bossAlive stays consistent with bossEncounters[tide].defeated === false.
+        const sameTidePreDefeatHasBoss =
+          sameTidePreDefeat !== null &&
+          (Boolean(sameTidePreDefeat.boss && sameTidePreDefeat.boss.barVisible) ||
+            (Array.isArray(sameTidePreDefeat.ashers) &&
+              sameTidePreDefeat.ashers.some((a) => Boolean(a && a.isBoss && a.hp > 0))));
+        const usableSameTidePreDefeat =
+          sameTidePreDefeat !== null && (!allowBossForDefeat || sameTidePreDefeatHasBoss)
+            ? sameTidePreDefeat
+            : null;
+        const useDefeatFrame =
+          hasMeasuredDefeatAshers || emptyDefeatBossKilled || usableSameTidePreDefeat === null;
+        const ctxSource = useDefeatFrame ? t : usableSameTidePreDefeat;
+        const preserveUndefeatedEmptyBoss =
+          useDefeatFrame &&
+          allowBossForDefeat &&
+          !hasMeasuredDefeatAshers &&
+          !emptyDefeatBossKilled;
+        // [R114-2B] Sync any live Boss entity of an already-measured undefeated encounter into
+        // seenAsherIds & seenAshlingKinds (never seenNonBossAshlingKinds) when it first appears
+        // on the defeat frame so deathContext.activeByKind stays backed by seenAshlingKinds.
+        const defeatBossKinds = new Set();
+        if (useDefeatFrame && allowBossForDefeat) {
+          for (let i = 0; i < defeatAshers.length; i += 1) {
+            const a = defeatAshers[i];
+            if (!a || !a.isBoss || !(a.hp > 0)) continue;
+            const kindKey = typeof a.kind === 'string' && a.kind.length > 0 ? a.kind : 'unknown';
+            defeatBossKinds.add(kindKey);
+            if (typeof a.id === 'number' && Number.isFinite(a.id)) {
+              if (!seenAsherIds.has(a.id)) {
+                seenAsherIds.add(a.id);
+                seenAshlingKinds[kindKey] = (seenAshlingKinds[kindKey] ?? 0) + 1;
+              }
+            } else {
+              seenAshlingKinds[kindKey] = (seenAshlingKinds[kindKey] ?? 0) + 1;
+            }
+          }
+        }
+        deathContext = buildDeathContext(
+          ctxSource,
+          t.tick,
+          t.tide,
+          true,
+          useDefeatFrame,
+          preserveUndefeatedEmptyBoss,
+          defeatBossKinds,
+        );
+        if (deathContext !== null && defeatBossKinds.size > 0) {
+          for (const kindKey of defeatBossKinds) {
+            const activeCountForKind = deathContext.activeByKind[kindKey] ?? 0;
+            if (activeCountForKind > (seenAshlingKinds[kindKey] ?? 0)) {
+              seenAshlingKinds[kindKey] = activeCountForKind;
+            }
+          }
+        }
+        // [R109-1 / R112-2 / R114-2] Defeat-entry frames are excluded from isActiveMeasuredFrame, so a same-tick
         // Boss hit, form transition, or simultaneous Boss kill + escort breach captured in deathContext
         // would otherwise violate validateBossAndDeathContextIntegrity against a frozen bossEncounterMap entry.
         if (deathContext !== null && deathContext.bossAlive === true) {
@@ -2773,12 +2938,19 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           } else if (bossDisplayName === null) {
             bossDisplayName = enc.displayName;
           }
-        } else if (deathContext !== null && deathContext.bossAlive === false && useDefeatFrame) {
-          // [R112-2 Case D] On defeat, AshtideScene runs bossPresentation.reset() & resetBossDeathFxState(true),
-          // clearing barVisible/deathFxActive even when the Boss died on the same tick an escort breached.
-          // Only when useDefeatFrame is true and t.ashers has no live Boss, close out the tide encounter.
-          const hasLiveBossInDefeatFrame =
-            Array.isArray(t.ashers) && t.ashers.some((a) => Boolean(a && a.isBoss && a.hp > 0));
+        } else if (
+          deathContext !== null &&
+          deathContext.bossAlive === false &&
+          useDefeatFrame &&
+          (hasMeasuredDefeatAshers || emptyDefeatBossKilled)
+        ) {
+          // [R112-2 Case D / R114-2] On defeat, AshtideScene runs bossPresentation.reset() &
+          // resetBossDeathFxState(true), clearing barVisible/deathFxActive even when the Boss died
+          // on the same tick an escort breached or overheat self-burn fired. Only when useDefeatFrame
+          // is true and t.ashers has no eligible live Boss, close out the tide encounter.
+          const hasLiveBossInDefeatFrame = defeatAshers.some(
+            (a) => Boolean(a && a.isBoss) && isEligibleMeasuredDefeatAsher(a, allowBossForDefeat, true),
+          );
           if (!hasLiveBossInDefeatFrame) {
             const enc = bossEncounterMap.get(t.tide);
             if (enc && !enc.defeated) {
@@ -2942,6 +3114,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           enc.displayName = explicitName;
         }
         if (hasBossAsher) {
+          if (typeof liveBossAsher.kind === 'string' && liveBossAsher.kind.length > 0) {
+            bossKindByTide.set(t.tide, liveBossAsher.kind);
+          }
           if (liveBossAsher.maxHp > 0) {
             const ratio = roundPositiveHpRatio(liveBossAsher.hp / liveBossAsher.maxHp);
             if (ratio < enc.minHpRatio) {

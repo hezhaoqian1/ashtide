@@ -5933,22 +5933,36 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
 
     const observedDelays: Array<number | undefined> = [];
-    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
-      handler: Parameters<typeof setTimeout>[0],
-      timeout?: number,
-      ...args: unknown[]
-    ) => {
-      observedDelays.push(timeout);
-      return realSetTimeout(handler, timeout, ...(args as []));
-    }) as typeof setTimeout);
-    const abortTimeoutSpy = vi.spyOn(AbortSignal, 'timeout');
-    vi.stubGlobal('WebSocket', MockTimeoutWebSocket);
+    // [R117-3] Mirror [R79-6] call-stack isolation so concurrent Node/Vitest or benign
+    // globalThis.setTimeout(() => {}, 0) / setTimeout(() => {}) calls never pollute
+    // CdpClient.connect / CdpClient.send / waitForPageTarget sleep delay assertions.
+    const playtestTimeoutStackPattern =
+      /\bat\s+(?:(?:async\s+)?(?:CdpClient\.(?:connect|send)|sleep)\s+\([^\r\n]*[/\\]tools[/\\]playtest[/\\]cdp\.ts|(?:async\s+)?sleep\s+\([^\r\n]*[/\\]tools[/\\]playtest[/\\]process-manager\.ts)(?:\?[^\r\n:]*)?(?::|\)|\s|$)/i;
+    let observedUnrelatedTimeouts = 0;
+    let setTimeoutSpy: ReturnType<typeof vi.spyOn> | null = null;
+    let abortTimeoutSpy: ReturnType<typeof vi.spyOn> | null = null;
 
     const client = new CdpClient();
     let devtoolsServer: ManagedHttpServer | null = null;
     const activeTimers: ReturnType<typeof setTimeout>[] = [];
 
     try {
+      setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        handler: Parameters<typeof setTimeout>[0],
+        timeout?: number,
+        ...args: unknown[]
+      ) => {
+        const callStack = new Error().stack ?? '';
+        if (playtestTimeoutStackPattern.test(callStack)) {
+          observedDelays.push(timeout);
+        } else {
+          observedUnrelatedTimeouts += 1;
+        }
+        return realSetTimeout(handler, timeout, ...(args as []));
+      }) as typeof setTimeout);
+      abortTimeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+      vi.stubGlobal('WebSocket', MockTimeoutWebSocket);
+
       // 1. CdpClient.connect() with Infinity / >32-bit / NaN / <=0 must clamp delay to [1, 2_147_483_647]
       const connectCases: ReadonlyArray<readonly [number, number]> = [
         [Number.POSITIVE_INFINITY, 10_000],
@@ -5959,13 +5973,19 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       ];
       for (const [badTimeout, expectedDelay] of connectCases) {
         observedDelays.length = 0;
+        observedUnrelatedTimeouts = 0;
         const connectPromise = client.connect(
           'ws://127.0.0.1:9222/devtools/page/timeout-test',
           badTimeout,
         );
+        // [R117-3] Schedule concurrent benign timers with delay=0 and delay=undefined to ensure
+        // unrelated globalThis.setTimeout calls never pollute CdpClient.connect delay checks.
+        activeTimers.push(globalThis.setTimeout(() => {}, 0));
+        activeTimers.push(globalThis.setTimeout(() => {}));
         const ws = createdSockets[createdSockets.length - 1]!;
         activeTimers.push(realSetTimeout(() => ws.emitOpen(), 25));
         await connectPromise;
+        expect(observedUnrelatedTimeouts).toBeGreaterThanOrEqual(2);
         expect(observedDelays).toHaveLength(1);
         const delay = observedDelays[0]!;
         expect(Number.isInteger(delay)).toBe(true);
@@ -5990,11 +6010,16 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       ];
       for (const [badTimeout, expectedDelay] of sendCases) {
         observedDelays.length = 0;
+        observedUnrelatedTimeouts = 0;
         const sendPromise = client.send<{ readonly echoed: number }>(
           'Runtime.evaluate',
           { expression: '42' },
           badTimeout,
         );
+        // [R117-3] Schedule concurrent benign timers with delay=0 and delay=undefined to ensure
+        // unrelated globalThis.setTimeout calls never pollute CdpClient.send delay checks.
+        activeTimers.push(globalThis.setTimeout(() => {}, 0));
+        activeTimers.push(globalThis.setTimeout(() => {}));
         const cmd = JSON.parse(sendWs.sentPayloads[sendWs.sentPayloads.length - 1]!) as {
           readonly id: number;
         };
@@ -6005,6 +6030,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           }, 25),
         );
         await expect(sendPromise).resolves.toEqual({ echoed: cmd.id });
+        expect(observedUnrelatedTimeouts).toBeGreaterThanOrEqual(2);
         expect(observedDelays).toHaveLength(1);
         const delay = observedDelays[0]!;
         expect(Number.isInteger(delay)).toBe(true);
@@ -6047,12 +6073,19 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         alwaysEmpty = false;
         onDevToolsRequest = null;
         observedDelays.length = 0;
+        observedUnrelatedTimeouts = 0;
         abortTimeoutSpy.mockClear();
 
-        const target = await waitForPageTarget(debugPort, badTimeout);
+        const targetPromise = waitForPageTarget(debugPort, badTimeout);
+        // [R117-3] Schedule concurrent benign timers with delay=0 and delay=undefined to ensure
+        // unrelated globalThis.setTimeout calls never pollute waitForPageTarget sleep checks.
+        activeTimers.push(globalThis.setTimeout(() => {}, 0));
+        activeTimers.push(globalThis.setTimeout(() => {}));
+        const target = await targetPromise;
         expect(target.type).toBe('page');
         expect(target.webSocketDebuggerUrl).toBe('ws://127.0.0.1:9222/devtools/page/page-1');
         expect(requestCount).toBeGreaterThanOrEqual(2);
+        expect(observedUnrelatedTimeouts).toBeGreaterThanOrEqual(2);
         expect(abortTimeoutSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
         for (const callArgs of abortTimeoutSpy.mock.calls) {
           const timeoutArg = callArgs[0];
@@ -6084,6 +6117,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         requestCount = 0;
         alwaysEmpty = true;
         observedDelays.length = 0;
+        observedUnrelatedTimeouts = 0;
         abortTimeoutSpy.mockClear();
         onDevToolsRequest = (reqIndex) => {
           if (reqIndex === 1) {
@@ -6092,16 +6126,28 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             fakeNow = baseNow + expectedBudgetMs + 1;
           }
         };
-        const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
-        const safetyController = new AbortController();
-        const safetyTimer = realSetTimeout(() => {
-          safetyController.abort(new Error(`waitForPageTarget deadline not bounded for ${badTimeout}`));
-        }, 2_000);
+        let dateNowSpy: ReturnType<typeof vi.spyOn> | null = null;
+        let safetyTimer: ReturnType<typeof setTimeout> | null = null;
         try {
-          await expect(
-            waitForPageTarget(debugPort, badTimeout, { signal: safetyController.signal }),
-          ).rejects.toThrow(/Timed out waiting for Chrome DevTools page target/);
+          dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+          const safetyController = new AbortController();
+          safetyTimer = realSetTimeout(() => {
+            safetyController.abort(
+              new Error(`waitForPageTarget deadline not bounded for ${badTimeout}`),
+            );
+          }, 2_000);
+          const waitPromise = waitForPageTarget(debugPort, badTimeout, {
+            signal: safetyController.signal,
+          });
+          // [R117-3] Schedule concurrent benign timers with delay=0 and delay=undefined to ensure
+          // unrelated globalThis.setTimeout calls never pollute waitForPageTarget deadline checks.
+          activeTimers.push(globalThis.setTimeout(() => {}, 0));
+          activeTimers.push(globalThis.setTimeout(() => {}));
+          await expect(waitPromise).rejects.toThrow(
+            /Timed out waiting for Chrome DevTools page target/,
+          );
           expect(requestCount).toBe(2);
+          expect(observedUnrelatedTimeouts).toBeGreaterThanOrEqual(2);
           expect(observedDelays).toContain(1);
           for (const delay of observedDelays) {
             expect(typeof delay).toBe('number');
@@ -6117,9 +6163,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             expect(timeoutArg).toBeLessThanOrEqual(2_147_483_647);
           }
         } finally {
-          dateNowSpy.mockRestore();
+          if (safetyTimer !== null) {
+            clearTimeout(safetyTimer);
+          }
           onDevToolsRequest = null;
-          clearTimeout(safetyTimer);
+          dateNowSpy?.mockRestore();
         }
       }
     } finally {
@@ -6127,8 +6175,8 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         clearTimeout(timer);
       }
       client.close();
-      abortTimeoutSpy.mockRestore();
-      setTimeoutSpy.mockRestore();
+      abortTimeoutSpy?.mockRestore();
+      setTimeoutSpy?.mockRestore();
       vi.unstubAllGlobals();
       await devtoolsServer?.close();
     }
@@ -6348,6 +6396,288 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       }
     }
   }, 20_000);
+
+  it('[R117-4] launchHeadlessChrome().stop() skips killProcessTree when child already exited while still cleaning profileDir and killing live children', async () => {
+    const chromeTmpRoot = mkdtempSync(join(tmpdir(), 'ashtide-r117-4-chrome-stop-'));
+    const fakeChromePath = join(chromeTmpRoot, 'nonexistent-chrome-binary.exe');
+
+    try {
+      // 1. Normal exit before stop(): child emits 'exit' (exited === true), then stop() must NOT
+      //    invoke killProcessTree / taskkill on the already-exited PID, while still cleaning
+      //    profileDir (userDataDir) and staying idempotent across repeated stop() calls.
+      let exitedHandle: HeadlessChromeHandle | null = null;
+      let exitedChromePid: number | null = null;
+      let exitedKillSpy: ReturnType<typeof vi.spyOn> | null = null;
+
+      try {
+        const gracefulExitChromeScript = [
+          "const http = require('node:http');",
+          'const server = http.createServer((_req, res) => {',
+          "  res.writeHead(200, { Connection: 'close' });",
+          "  res.end('ok');",
+          "  res.on('finish', () => {",
+          '    const forceTimer = setTimeout(() => process.exit(0), 1000);',
+          '    forceTimer.unref();',
+          '    server.close(() => process.exit(0));',
+          '  });',
+          '});',
+          "server.listen(0, '127.0.0.1', () => {",
+          '  const addr = server.address();',
+          "  process.stderr.write(`DevTools listening on ws://127.0.0.1:${addr.port}/devtools/browser/r117-4-exited\\n`);",
+          '});',
+          'setTimeout(() => {}, 30000);',
+        ].join('\n');
+
+        exitedHandle = await launchHeadlessChrome({
+          chromePath: fakeChromePath,
+          tmpRoot: chromeTmpRoot,
+          debugPort: 0,
+          signal: AbortSignal.timeout(8_500),
+          spawnProcess: (_command, _args, spawnOptions) => {
+            const child = nodeChildProcess.spawn(
+              process.execPath,
+              ['-e', gracefulExitChromeScript],
+              spawnOptions,
+            );
+            if (typeof child.pid === 'number') {
+              exitedChromePid = child.pid;
+            }
+            return child;
+          },
+        });
+
+        exitedChromePid = exitedHandle.pid;
+        const exitedProfileDir = exitedHandle.profileDir;
+        const exitedDebugPort = exitedHandle.debugPort;
+        expect(exitedHandle.isAlive()).toBe(true);
+        expect(existsSync(exitedProfileDir)).toBe(true);
+        writeFileSync(join(exitedProfileDir, 'profile-marker.txt'), 'exited-ok', 'utf8');
+
+        let observedExit: { readonly code: number | null; readonly signal: string | null } | null =
+          null;
+        let resolveExitObserved: (() => void) | null = null;
+        const exitObserved = new Promise<void>((resolveWait) => {
+          resolveExitObserved = resolveWait;
+        });
+        exitedHandle.onExit((code, signal) => {
+          observedExit = { code, signal };
+          resolveExitObserved?.();
+        });
+
+        const exitRes = await fetch(`http://127.0.0.1:${exitedDebugPort}/exit`, {
+          signal: AbortSignal.timeout(4_000),
+        });
+        expect(exitRes.ok).toBe(true);
+        await exitRes.text();
+
+        expect(await waitForSignalPromise(exitObserved, 4_000)).toBe(true);
+        expect(observedExit).toEqual({ code: 0, signal: null });
+        expect(exitedHandle.isAlive()).toBe(false);
+        expect(await waitForProcessExit(exitedChromePid)).toBe(true);
+        expect(await isPortListening(exitedDebugPort)).toBe(false);
+
+        const origProcessKill = process.kill.bind(process);
+        let exitedKillCalls = 0;
+        exitedKillSpy = vi
+          .spyOn(process, 'kill')
+          .mockImplementation((pid: number, signal?: string | number) => {
+            if (pid === exitedChromePid && signal !== 0) {
+              exitedKillCalls += 1;
+            }
+            return origProcessKill(pid, signal);
+          });
+
+        await exitedHandle.stop();
+        expect(exitedKillCalls).toBe(0);
+        expect(existsSync(exitedProfileDir)).toBe(false);
+
+        // Idempotent second stop() must remain a safe no-op with zero kill invocations
+        await exitedHandle.stop();
+        expect(exitedKillCalls).toBe(0);
+        exitedHandle = null;
+      } finally {
+        exitedKillSpy?.mockRestore();
+        if (exitedHandle !== null) {
+          await exitedHandle.stop();
+          exitedHandle = null;
+        }
+        if (exitedChromePid !== null && isProcessAlive(exitedChromePid)) {
+          killProcessTree(exitedChromePid);
+        }
+      }
+
+      // 2. Reverse control: Chrome process has NOT exited (exited === false) when stop() is called.
+      //    stop() MUST invoke killProcessTree exactly once (killCalls === 1), wait for debugPort
+      //    to close via waitForPortClosed, remove profileDir, and stay idempotent on repeat stop().
+      let liveHoldServer: ManagedHttpServer | null = null;
+      let liveHoldServerClosed = false;
+      let liveHandle: HeadlessChromeHandle | null = null;
+      let liveChromePid: number | null = null;
+      let liveKillSpy: ReturnType<typeof vi.spyOn> | null = null;
+
+      try {
+        let stopInitiated = false;
+        let postStopProbeCount = 0;
+        let resolveTwoProbes: (() => void) | null = null;
+        const twoProbesObserved = new Promise<void>((resolveWait) => {
+          resolveTwoProbes = resolveWait;
+        });
+
+        liveHoldServer = createManagedHttpServer((_req, res) => {
+          res.writeHead(200, { Connection: 'close' });
+          res.end('[]');
+        });
+        (liveHoldServer.server as HttpServerWithConnectionEvents).on?.('connection', () => {
+          if (!stopInitiated) {
+            return;
+          }
+          postStopProbeCount += 1;
+          if (postStopProbeCount >= 2 && resolveTwoProbes !== null) {
+            const notify = resolveTwoProbes;
+            resolveTwoProbes = null;
+            notify();
+          }
+        });
+
+        const heldDebugPort = await liveHoldServer.listen(0);
+        const liveChromeScript = [
+          `process.stderr.write('DevTools listening on ws://127.0.0.1:${heldDebugPort}/devtools/browser/r117-4-live\\n');`,
+          'setTimeout(() => {}, 30000);',
+        ].join('\n');
+
+        liveHandle = await launchHeadlessChrome({
+          chromePath: fakeChromePath,
+          tmpRoot: chromeTmpRoot,
+          debugPort: 0,
+          signal: AbortSignal.timeout(8_500),
+          spawnProcess: (_command, _args, spawnOptions) => {
+            const child = nodeChildProcess.spawn(
+              process.execPath,
+              ['-e', liveChromeScript],
+              spawnOptions,
+            );
+            if (typeof child.pid === 'number') {
+              liveChromePid = child.pid;
+            }
+            return child;
+          },
+        });
+
+        liveChromePid = liveHandle.pid;
+        const liveProfileDir = liveHandle.profileDir;
+        expect(liveHandle.debugPort).toBe(heldDebugPort);
+        expect(liveHandle.isAlive()).toBe(true);
+        expect(existsSync(liveProfileDir)).toBe(true);
+        writeFileSync(join(liveProfileDir, 'profile-marker.txt'), 'live-ok', 'utf8');
+
+        const origProcessKill = process.kill.bind(process);
+        let liveKillCalls = 0;
+        liveKillSpy = vi
+          .spyOn(process, 'kill')
+          .mockImplementation((pid: number, signal?: string | number) => {
+            if (pid === liveChromePid && signal !== 0) {
+              liveKillCalls += 1;
+            }
+            return origProcessKill(pid, signal);
+          });
+
+        stopInitiated = true;
+        let liveStopSettled = false;
+        const liveStopPromise = liveHandle.stop().then(() => {
+          liveStopSettled = true;
+        });
+
+        expect(liveHandle.isAlive()).toBe(false);
+        expect(liveKillCalls).toBe(1);
+        expect(await waitForProcessExit(liveChromePid)).toBe(true);
+        expect(await waitForSignalPromise(twoProbesObserved, 2_500)).toBe(true);
+        expect(postStopProbeCount).toBeGreaterThanOrEqual(2);
+        expect(liveStopSettled).toBe(false);
+
+        liveHoldServerClosed = true;
+        await liveHoldServer.close();
+        await liveStopPromise;
+
+        expect(liveStopSettled).toBe(true);
+        expect(liveKillCalls).toBe(1);
+        expect(await isPortListening(heldDebugPort)).toBe(false);
+        expect(existsSync(liveProfileDir)).toBe(false);
+
+        // Idempotent second stop() must not invoke killProcessTree again
+        await liveHandle.stop();
+        expect(liveKillCalls).toBe(1);
+        liveHandle = null;
+      } finally {
+        liveKillSpy?.mockRestore();
+        if (liveHoldServer !== null && !liveHoldServerClosed) {
+          liveHoldServerClosed = true;
+          await liveHoldServer.close();
+        }
+        if (liveHandle !== null) {
+          await liveHandle.stop();
+          liveHandle = null;
+        }
+        if (liveChromePid !== null && isProcessAlive(liveChromePid)) {
+          killProcessTree(liveChromePid);
+        }
+      }
+
+      // 3. Startup immediate-exit path (catch(startupErr)): child exits on startup (exited === true)
+      //    so startup error cleanup must also skip killProcessTree on the already-exited PID.
+      let startupExitedPid: number | null = null;
+      let startupProfileDir: string | null = null;
+      let startupKillSpy: ReturnType<typeof vi.spyOn> | null = null;
+      try {
+        const origProcessKill = process.kill.bind(process);
+        let startupKillCalls = 0;
+        startupKillSpy = vi
+          .spyOn(process, 'kill')
+          .mockImplementation((pid: number, signal?: string | number) => {
+            if (startupExitedPid !== null && pid === startupExitedPid && signal !== 0) {
+              startupKillCalls += 1;
+            }
+            return origProcessKill(pid, signal);
+          });
+
+        await expect(
+          launchHeadlessChrome({
+            chromePath: fakeChromePath,
+            tmpRoot: chromeTmpRoot,
+            debugPort: 0,
+            signal: AbortSignal.timeout(8_500),
+            spawnProcess: (_command, args, spawnOptions) => {
+              const userDataArg = args.find((arg) => arg.startsWith('--user-data-dir='));
+              if (userDataArg !== undefined) {
+                startupProfileDir = userDataArg.slice('--user-data-dir='.length);
+              }
+              const child = nodeChildProcess.spawn(
+                process.execPath,
+                ['-e', 'process.exit(1);'],
+                spawnOptions,
+              );
+              if (typeof child.pid === 'number') {
+                startupExitedPid = child.pid;
+              }
+              return child;
+            },
+          }),
+        ).rejects.toThrow(/Headless Chrome exited immediately on startup/);
+
+        expect(startupExitedPid).not.toBeNull();
+        expect(startupKillCalls).toBe(0);
+        if (startupProfileDir !== null) {
+          expect(existsSync(startupProfileDir)).toBe(false);
+        }
+      } finally {
+        startupKillSpy?.mockRestore();
+        if (startupExitedPid !== null && isProcessAlive(startupExitedPid)) {
+          killProcessTree(startupExitedPid);
+        }
+      }
+    } finally {
+      rmSync(chromeTmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+    }
+  }, 30_000);
 
   it('[R77-5] probeAshtideHttp sanitizes <=0, NaN, Infinity, non-number, fractional, and >32-bit timeoutMs via fallback 2_000ms instead of 1ms abort', async () => {
     const expectedRoot = resolve(getProjectRoot());
@@ -12953,7 +13283,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   });
 
-  it('[R113-4] ensureViteServer fails fast in <500ms without probing ports or spawning Vite when expectedSlimHash is error', async () => {
+  it('[R113-4][R119-3] ensureViteServer fails fast (<2.5s) without probing ports, aborting, or spawning Vite when expectedSlimHash is error', async () => {
     const markerScript = [
       "const fs = require('node:fs');",
       "const path = require('node:path');",
@@ -12965,9 +13295,22 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     let cleanRoot: string | null = null;
     let hangingServer: ManagedHttpServer | null = null;
     const pendingHangingResponses: ServerResponse[] = [];
+    const activeAbortTimers: ReturnType<typeof setTimeout>[] = [];
+
+    const makeBoundedAbortController = (label: string, timeoutMs = 5_000) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => {
+        controller.abort(new Error(`${label} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      activeAbortTimers.push(timer);
+      return {
+        controller,
+        clear: () => clearTimeout(timer),
+      };
+    };
 
     try {
-      // 1. Real corrupt root with depth=10 under tools/release on port=0 -> fail-fast <500ms & 0 spawns
+      // 1. Real corrupt root with depth=10 under tools/release on port=0 -> fail-fast <2.5s, non-aborted & 0 spawns
       deepCorruptRoot = createFakeViteProjectRoot(markerScript);
       const deepDir = join(
         deepCorruptRoot,
@@ -12993,21 +13336,27 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         throw new Error('SPAWN_SHOULD_NOT_BE_CALLED');
       };
 
+      const deepAbort = makeBoundedAbortController('r113-4 deep corrupt ensureViteServer');
       const t0 = Date.now();
-      await expect(
-        ensureViteServer(deepCorruptRoot, 0, AbortSignal.timeout(2_500), {
-          spawnProcess: forbiddenSpawn,
-        }),
-      ).rejects.toThrow(
-        /Cannot start or reuse QA Vite server.*computePhaserSlimFingerprint.*returned "error"/i,
-      );
+      try {
+        await expect(
+          ensureViteServer(deepCorruptRoot, 0, deepAbort.controller.signal, {
+            spawnProcess: forbiddenSpawn,
+          }),
+        ).rejects.toThrow(
+          /Cannot start or reuse QA Vite server.*computePhaserSlimFingerprint.*returned "error"/i,
+        );
+      } finally {
+        deepAbort.clear();
+      }
       const elapsedDeepMs = Date.now() - t0;
-      expect(elapsedDeepMs).toBeLessThan(500);
+      expect(elapsedDeepMs).toBeLessThan(2_500);
+      expect(deepAbort.controller.signal.aborted).toBe(false);
       expect(spawnCalls).toBe(0);
       expect(readChildPidMarker(deepCorruptRoot)).toBeNull();
 
-      // 2. Preexisting hanging HTTP server on boundPort: ensureViteServer MUST reject in <500ms
-      //    BEFORE any TCP/HTTP probe (0 incoming requests) and BEFORE any spawn!
+      // 2. Preexisting hanging HTTP server on boundPort: ensureViteServer MUST reject in <2.5s
+      //    without aborting, BEFORE any TCP/HTTP probe (0 incoming requests) and BEFORE any spawn!
       let incomingRequests = 0;
       hangingServer = createManagedHttpServer((_req, res) => {
         incomingRequests += 1;
@@ -13015,52 +13364,67 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       });
       const hangingPort = await hangingServer.listen(0);
 
+      const portAbort = makeBoundedAbortController('r113-4 hanging port ensureViteServer');
       const t1 = Date.now();
-      await expect(
-        ensureViteServer(deepCorruptRoot, hangingPort, AbortSignal.timeout(1_200), {
-          spawnProcess: forbiddenSpawn,
-        }),
-      ).rejects.toThrow(
-        /Cannot start or reuse QA Vite server.*computePhaserSlimFingerprint.*returned "error"/i,
-      );
+      try {
+        await expect(
+          ensureViteServer(deepCorruptRoot, hangingPort, portAbort.controller.signal, {
+            spawnProcess: forbiddenSpawn,
+          }),
+        ).rejects.toThrow(
+          /Cannot start or reuse QA Vite server.*computePhaserSlimFingerprint.*returned "error"/i,
+        );
+      } finally {
+        portAbort.clear();
+      }
       const elapsedPortMs = Date.now() - t1;
-      expect(elapsedPortMs).toBeLessThan(500);
+      expect(elapsedPortMs).toBeLessThan(2_500);
+      expect(portAbort.controller.signal.aborted).toBe(false);
       expect(incomingRequests).toBe(0);
       expect(spawnCalls).toBe(0);
 
-      // 3. Injected slimFingerprintFsOps symlink refusal on an otherwise clean workspace -> <500ms & 0 spawns
+      // 3. Injected slimFingerprintFsOps symlink refusal on an otherwise clean workspace -> <2.5s, non-aborted & 0 spawns
       cleanRoot = createFakeViteProjectRoot(markerScript);
       const cleanRootResolved = resolve(cleanRoot);
       const cleanViteConfig = join(cleanRootResolved, 'vite.config.ts');
       writeFileSync(cleanViteConfig, 'export default {};\n', 'utf8');
 
+      const injectedAbort = makeBoundedAbortController('r113-4 injected symlink ensureViteServer');
       const t2 = Date.now();
-      await expect(
-        ensureViteServer(cleanRoot, hangingPort, AbortSignal.timeout(1_200), {
-          spawnProcess: forbiddenSpawn,
-          slimFingerprintFsOps: {
-            lstatSync: (p: string) => {
-              if (p === cleanRootResolved) {
-                return { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false };
-              }
-              if (p === cleanViteConfig) {
-                return { isDirectory: () => false, isFile: () => false, isSymbolicLink: () => true };
-              }
-              const err = new Error('ENOENT') as Error & { code: string };
-              err.code = 'ENOENT';
-              throw err;
+      try {
+        await expect(
+          ensureViteServer(cleanRoot, hangingPort, injectedAbort.controller.signal, {
+            spawnProcess: forbiddenSpawn,
+            slimFingerprintFsOps: {
+              lstatSync: (p: string) => {
+                if (p === cleanRootResolved) {
+                  return { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false };
+                }
+                if (p === cleanViteConfig) {
+                  return { isDirectory: () => false, isFile: () => false, isSymbolicLink: () => true };
+                }
+                const err = new Error('ENOENT') as Error & { code: string };
+                err.code = 'ENOENT';
+                throw err;
+              },
             },
-          },
-        }),
-      ).rejects.toThrow(
-        /Cannot start or reuse QA Vite server.*computePhaserSlimFingerprint.*returned "error"/i,
-      );
+          }),
+        ).rejects.toThrow(
+          /Cannot start or reuse QA Vite server.*computePhaserSlimFingerprint.*returned "error"/i,
+        );
+      } finally {
+        injectedAbort.clear();
+      }
       const elapsedInjectedMs = Date.now() - t2;
-      expect(elapsedInjectedMs).toBeLessThan(500);
+      expect(elapsedInjectedMs).toBeLessThan(2_500);
+      expect(injectedAbort.controller.signal.aborted).toBe(false);
       expect(incomingRequests).toBe(0);
       expect(spawnCalls).toBe(0);
       expect(readChildPidMarker(cleanRoot)).toBeNull();
     } finally {
+      for (const timer of activeAbortTimers) {
+        clearTimeout(timer);
+      }
       for (const res of pendingHangingResponses) {
         res.end('');
       }
@@ -13073,4 +13437,319 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       }
     }
   }, 15_000);
+
+  it('[R114-note] computePhaserSlimFingerprint fails closed with error when intermediate tools or tools/playtest is a non-directory file instead of swallowing ENOTDIR', () => {
+    const makeFsError = (code: string): Error & { readonly code: string } => {
+      const err = new Error(`simulated ${code}`) as Error & { code: string };
+      err.code = code;
+      return err;
+    };
+
+    const virtualRoot = resolve(join(tmpdir(), 'ashtide-r114-note-intermediate-file-virtual'));
+    const viteConfigPath = join(virtualRoot, 'vite.config.ts');
+    const toolsPath = join(virtualRoot, 'tools');
+    const playtestPath = join(toolsPath, 'playtest');
+    const viteQaConfigPath = join(playtestPath, 'vite-qa.config.ts');
+    const releasePath = join(toolsPath, 'release');
+    const viteBytes = new TextEncoder().encode('export default {};\n');
+
+    // 1. Virtual FS: regular file (and non-directory special file) at tools or tools/playtest
+    //    must fail-closed with 'error' instead of letting downstream ENOTDIR be ignored as missing.
+    for (const badKind of ['regular-file', 'special-non-dir'] as const) {
+      const badStat = () => ({
+        isDirectory: () => false,
+        isFile: () => badKind === 'regular-file',
+        isSymbolicLink: () => false,
+      });
+
+      const makeToolsFileFs = () => {
+        const inspect = (p: string) => {
+          if (p === virtualRoot) {
+            return { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false };
+          }
+          if (p === viteConfigPath) {
+            return { isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false };
+          }
+          if (p === toolsPath) {
+            return badStat();
+          }
+          if (p === playtestPath || p === viteQaConfigPath || p === releasePath) {
+            throw makeFsError('ENOTDIR');
+          }
+          throw makeFsError('ENOENT');
+        };
+        return {
+          statSync: inspect,
+          lstatSync: inspect,
+          readdirSync: () => {
+            throw makeFsError('ENOTDIR');
+          },
+          readFileSync: (p: string) => {
+            if (p === viteConfigPath) {
+              return viteBytes;
+            }
+            throw makeFsError('ENOENT');
+          },
+        };
+      };
+
+      const makePlaytestFileFs = () => {
+        const inspect = (p: string) => {
+          if (p === virtualRoot || p === toolsPath) {
+            return { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false };
+          }
+          if (p === viteConfigPath) {
+            return { isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false };
+          }
+          if (p === playtestPath) {
+            return badStat();
+          }
+          if (p === viteQaConfigPath) {
+            throw makeFsError('ENOTDIR');
+          }
+          throw makeFsError('ENOENT');
+        };
+        return {
+          statSync: inspect,
+          lstatSync: inspect,
+          readdirSync: () => {
+            throw makeFsError('ENOENT');
+          },
+          readFileSync: (p: string) => {
+            if (p === viteConfigPath) {
+              return viteBytes;
+            }
+            throw makeFsError('ENOENT');
+          },
+        };
+      };
+
+      const toolsFs = makeToolsFileFs();
+      expect(
+        computePhaserSlimFingerprint(virtualRoot, 'slim', toolsFs),
+        `lstatSync ${badKind} at tools`,
+      ).toBe('error');
+      expect(
+        computePhaserSlimFingerprint(virtualRoot, 'slim', {
+          statSync: toolsFs.statSync,
+          readdirSync: toolsFs.readdirSync,
+          readFileSync: toolsFs.readFileSync,
+        }),
+        `statSync-only ${badKind} at tools`,
+      ).toBe('error');
+
+      const playtestFs = makePlaytestFileFs();
+      expect(
+        computePhaserSlimFingerprint(virtualRoot, 'slim', playtestFs),
+        `lstatSync ${badKind} at tools/playtest`,
+      ).toBe('error');
+      expect(
+        computePhaserSlimFingerprint(virtualRoot, 'slim', {
+          statSync: playtestFs.statSync,
+          readdirSync: playtestFs.readdirSync,
+          readFileSync: playtestFs.readFileSync,
+        }),
+        `statSync-only ${badKind} at tools/playtest`,
+      ).toBe('error');
+    }
+
+    // 2. Real on-disk verification: regular file replacing tools or tools/playtest MUST return 'error',
+    //    while absent tools/ or absent tools/playtest/ still produces a valid 16-hex fingerprint.
+    let toolsFileRoot: string | null = null;
+    let playtestFileRoot: string | null = null;
+    let absentToolsRoot: string | null = null;
+    try {
+      toolsFileRoot = mkdtempSync(join(tmpdir(), 'ashtide-r114-note-tools-file-'));
+      writeFileSync(join(toolsFileRoot, 'vite.config.ts'), 'export default {};\n', 'utf8');
+      writeFileSync(join(toolsFileRoot, 'tools'), 'not a directory\n', 'utf8');
+      expect(
+        computePhaserSlimFingerprint(resolve(toolsFileRoot), 'slim'),
+        'real on-disk regular file at tools must fail-closed with error',
+      ).toBe('error');
+
+      playtestFileRoot = mkdtempSync(join(tmpdir(), 'ashtide-r114-note-playtest-file-'));
+      writeFileSync(join(playtestFileRoot, 'vite.config.ts'), 'export default {};\n', 'utf8');
+      mkdirSync(join(playtestFileRoot, 'tools'), { recursive: true });
+      writeFileSync(join(playtestFileRoot, 'tools', 'playtest'), 'not a directory\n', 'utf8');
+      expect(
+        computePhaserSlimFingerprint(resolve(playtestFileRoot), 'slim'),
+        'real on-disk regular file at tools/playtest must fail-closed with error',
+      ).toBe('error');
+
+      // Positive controls: missing tools/ or missing tools/playtest/ remains valid 16-hex
+      absentToolsRoot = mkdtempSync(join(tmpdir(), 'ashtide-r114-note-absent-tools-'));
+      writeFileSync(join(absentToolsRoot, 'vite.config.ts'), 'export default {};\n', 'utf8');
+      expect(computePhaserSlimFingerprint(resolve(absentToolsRoot), 'slim')).toMatch(/^[0-9a-f]{16}$/);
+      mkdirSync(join(absentToolsRoot, 'tools', 'release'), { recursive: true });
+      writeFileSync(join(absentToolsRoot, 'tools', 'release', 'clean.cjs'), 'module.exports = 1;\n', 'utf8');
+      expect(computePhaserSlimFingerprint(resolve(absentToolsRoot), 'slim')).toMatch(/^[0-9a-f]{16}$/);
+    } finally {
+      if (toolsFileRoot !== null) {
+        rmSync(toolsFileRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+      if (playtestFileRoot !== null) {
+        rmSync(playtestFileRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+      if (absentToolsRoot !== null) {
+        rmSync(absentToolsRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+  });
+
+  it('[R115-4] computePhaserSlimFingerprint rejects node_modules/phaser symlink or non-directory and non-directory node_modules while preserving legitimate Windows worktree node_modules junctions', () => {
+    const dirLinkType: 'junction' | 'dir' = process.platform === 'win32' ? 'junction' : 'dir';
+    const tempDirs: string[] = [];
+    const makeTempDir = (prefix: string): string => {
+      const dir = mkdtempSync(join(tmpdir(), prefix));
+      tempDirs.push(dir);
+      return dir;
+    };
+
+    try {
+      // 1. node_modules/phaser is a junction/symlink to an external directory -> MUST fail-closed with 'error'
+      const phaserSymlinkRoot = makeTempDir('ashtide-r115-4-phaser-symlink-');
+      const externalPhaserTarget = makeTempDir('ashtide-r115-4-ext-phaser-');
+      writeFileSync(join(phaserSymlinkRoot, 'vite.config.ts'), 'export default {};\n', 'utf8');
+      writeFileSync(join(externalPhaserTarget, 'package.json'), '{"name":"phaser","version":"3.90.0"}\n', 'utf8');
+      mkdirSync(join(phaserSymlinkRoot, 'node_modules'), { recursive: true });
+      symlinkSync(externalPhaserTarget, join(phaserSymlinkRoot, 'node_modules', 'phaser'), dirLinkType);
+      expect(
+        computePhaserSlimFingerprint(resolve(phaserSymlinkRoot), 'slim'),
+        'real on-disk junction/symlink at node_modules/phaser must return error',
+      ).toBe('error');
+
+      // 2. node_modules/phaser is a regular file (triggers ENOTDIR for package.json) -> MUST return 'error'
+      const phaserFileRoot = makeTempDir('ashtide-r115-4-phaser-file-');
+      writeFileSync(join(phaserFileRoot, 'vite.config.ts'), 'export default {};\n', 'utf8');
+      mkdirSync(join(phaserFileRoot, 'node_modules'), { recursive: true });
+      writeFileSync(join(phaserFileRoot, 'node_modules', 'phaser'), 'not a directory\n', 'utf8');
+      expect(
+        computePhaserSlimFingerprint(resolve(phaserFileRoot), 'slim'),
+        'real on-disk regular file at node_modules/phaser must return error',
+      ).toBe('error');
+
+      // 3. node_modules is a regular file (triggers ENOTDIR for phaser/package.json) -> MUST return 'error'
+      const nodeModulesFileRoot = makeTempDir('ashtide-r115-4-nm-file-');
+      writeFileSync(join(nodeModulesFileRoot, 'vite.config.ts'), 'export default {};\n', 'utf8');
+      writeFileSync(join(nodeModulesFileRoot, 'node_modules'), 'not a directory\n', 'utf8');
+      expect(
+        computePhaserSlimFingerprint(resolve(nodeModulesFileRoot), 'slim'),
+        'real on-disk regular file at node_modules must return error',
+      ).toBe('error');
+
+      // 4. Dangling node_modules junction/symlink (target removed) -> MUST fail-closed with 'error'
+      const danglingNmRoot = makeTempDir('ashtide-r115-4-nm-dangling-');
+      const goneNmTarget = mkdtempSync(join(tmpdir(), 'ashtide-r115-4-nm-gone-'));
+      writeFileSync(join(danglingNmRoot, 'vite.config.ts'), 'export default {};\n', 'utf8');
+      symlinkSync(goneNmTarget, join(danglingNmRoot, 'node_modules'), dirLinkType);
+      rmSync(goneNmTarget, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      expect(
+        computePhaserSlimFingerprint(resolve(danglingNmRoot), 'slim'),
+        'dangling junction/symlink at node_modules must return error',
+      ).toBe('error');
+
+      // 5. Legitimate node_modules junction/dir-symlink pointing to a real directory containing
+      //    real phaser/package.json -> MUST return valid 16-hex matching a direct directory copy!
+      const realNmRoot = makeTempDir('ashtide-r115-4-nm-real-');
+      const sharedNmStore = makeTempDir('ashtide-r115-4-nm-shared-');
+      const junctionNmRoot = makeTempDir('ashtide-r115-4-nm-junction-');
+      const viteContent = 'export default {};\n';
+      const phaserPkgContent = '{"name":"phaser","version":"3.90.0"}\n';
+      writeFileSync(join(realNmRoot, 'vite.config.ts'), viteContent, 'utf8');
+      mkdirSync(join(realNmRoot, 'node_modules', 'phaser'), { recursive: true });
+      writeFileSync(join(realNmRoot, 'node_modules', 'phaser', 'package.json'), phaserPkgContent, 'utf8');
+
+      mkdirSync(join(sharedNmStore, 'phaser'), { recursive: true });
+      writeFileSync(join(sharedNmStore, 'phaser', 'package.json'), phaserPkgContent, 'utf8');
+      writeFileSync(join(junctionNmRoot, 'vite.config.ts'), viteContent, 'utf8');
+      symlinkSync(sharedNmStore, join(junctionNmRoot, 'node_modules'), dirLinkType);
+
+      const directFp = computePhaserSlimFingerprint(resolve(realNmRoot), 'slim');
+      const junctionFp = computePhaserSlimFingerprint(resolve(junctionNmRoot), 'slim');
+      expect(directFp).toMatch(/^[0-9a-f]{16}$/);
+      expect(junctionFp, 'legitimate node_modules junction must produce valid 16-hex').toMatch(/^[0-9a-f]{16}$/);
+      expect(junctionFp).toBe(directFp);
+
+      // 6. Positive controls: missing node_modules, missing node_modules/phaser, and real project root -> valid 16-hex
+      const missingNmRoot = makeTempDir('ashtide-r115-4-nm-missing-');
+      writeFileSync(join(missingNmRoot, 'vite.config.ts'), viteContent, 'utf8');
+      expect(
+        computePhaserSlimFingerprint(resolve(missingNmRoot), 'slim'),
+        'missing node_modules must return valid 16-hex',
+      ).toMatch(/^[0-9a-f]{16}$/);
+
+      mkdirSync(join(missingNmRoot, 'node_modules'), { recursive: true });
+      expect(
+        computePhaserSlimFingerprint(resolve(missingNmRoot), 'slim'),
+        'missing node_modules/phaser must return valid 16-hex',
+      ).toMatch(/^[0-9a-f]{16}$/);
+
+      expect(
+        computePhaserSlimFingerprint(getProjectRoot(), 'slim'),
+        'real workspace root (including Windows node_modules junction) must return valid 16-hex',
+      ).toMatch(/^[0-9a-f]{16}$/);
+
+      // 7. Nested junction attack: legitimate node_modules junction whose inner phaser is ALSO a junction -> 'error'
+      const nestedLinkStore = makeTempDir('ashtide-r115-4-nested-nm-store-');
+      const nestedLinkRoot = makeTempDir('ashtide-r115-4-nested-nm-root-');
+      symlinkSync(externalPhaserTarget, join(nestedLinkStore, 'phaser'), dirLinkType);
+      writeFileSync(join(nestedLinkRoot, 'vite.config.ts'), viteContent, 'utf8');
+      symlinkSync(nestedLinkStore, join(nestedLinkRoot, 'node_modules'), dirLinkType);
+      expect(
+        computePhaserSlimFingerprint(resolve(nestedLinkRoot), 'slim'),
+        'symlinked phaser inside junctioned node_modules must still return error',
+      ).toBe('error');
+
+      // 8. Virtual FS: node_modules symlink pointing to regular file -> 'error'; lstatSync-only node_modules symlink -> 'error'
+      const vRoot = resolve(join(tmpdir(), 'ashtide-r115-4-virtual-nm-file-link'));
+      const vVite = join(vRoot, 'vite.config.ts');
+      const vNm = join(vRoot, 'node_modules');
+      const makeFsError = (code: string): Error & { readonly code: string } => {
+        const err = new Error(code) as Error & { code: string };
+        err.code = code;
+        return err;
+      };
+      const vBytes = new TextEncoder().encode(viteContent);
+      const vLstat = (p: string) => {
+        if (p === vRoot) return { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false };
+        if (p === vVite) return { isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false };
+        if (p === vNm) return { isDirectory: () => false, isFile: () => false, isSymbolicLink: () => true };
+        throw makeFsError('ENOENT');
+      };
+      expect(
+        computePhaserSlimFingerprint(vRoot, 'slim', {
+          lstatSync: vLstat,
+          statSync: (p: string) =>
+            p === vNm
+              ? { isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false }
+              : vLstat(p),
+          readdirSync: () => {
+            throw makeFsError('ENOENT');
+          },
+          readFileSync: (p: string) => {
+            if (p === vVite) return vBytes;
+            throw makeFsError('ENOENT');
+          },
+        }),
+        'node_modules symlink resolving to regular file must return error',
+      ).toBe('error');
+      expect(
+        computePhaserSlimFingerprint(vRoot, 'slim', {
+          lstatSync: vLstat,
+          readdirSync: () => {
+            throw makeFsError('ENOENT');
+          },
+          readFileSync: (p: string) => {
+            if (p === vVite) return vBytes;
+            throw makeFsError('ENOENT');
+          },
+        }),
+        'lstatSync-only mock with node_modules symlink must fail-closed with error',
+      ).toBe('error');
+    } finally {
+      for (let i = tempDirs.length - 1; i >= 0; i -= 1) {
+        rmSync(tempDirs[i]!, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+  });
 });

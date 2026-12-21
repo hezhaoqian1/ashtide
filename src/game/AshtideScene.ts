@@ -407,6 +407,7 @@ import {
   drawTurretBarrelProfile,
   drawTurretFieldRepairEmpowerCue,
   drawTurretMuzzleFlash,
+  drawTurretOffspringCritPrimeCue,
   fillClippedTriangle,
   getTurretFeelProfile,
   getTurretMuzzleTipAxial,
@@ -914,23 +915,147 @@ function isLiveExpansionFxEntry(entry: {
   return entry.active && isPosTimerMs(entry.remainingMs) && isPosTimerMs(entry.lifeMs);
 }
 
-function countThrottledFxPool(
+function isFiniteFxCoord(v: number): boolean {
+  return Number.isFinite(v) && Math.abs(v) <= 1e6;
+}
+
+function isFiniteFxRadius(v: number): boolean {
+  return Number.isFinite(v) && v > 0 && v <= 1e4;
+}
+
+function isLiveElapsedFxTiming(active: boolean, elapsedMs: number, lifeMs: number): boolean {
+  return active && Number.isFinite(elapsedMs) && elapsedMs >= 0 && isPosTimerMs(lifeMs) && elapsedMs < lifeMs;
+}
+
+function isThrottledExpansionSlot(
+  e: {
+    readonly active: boolean;
+    readonly bright: boolean;
+    readonly remainingMs: number;
+    readonly lifeMs: number;
+  },
+  requireMinRatio = true,
+): boolean {
+  return (
+    isLiveExpansionFxEntry(e) &&
+    !e.bright &&
+    (!requireMinRatio || e.remainingMs / Math.max(1, e.lifeMs) > 0.01)
+  );
+}
+
+function countThrottledPointPool(
+  pool: readonly {
+    readonly active: boolean;
+    readonly bright: boolean;
+    readonly remainingMs: number;
+    readonly lifeMs: number;
+    readonly x: number;
+    readonly y: number;
+  }[],
+): number {
+  let count = 0;
+  for (let i = 0; i < pool.length; i += 1) {
+    const e = pool[i]!;
+    if (isThrottledExpansionSlot(e) && isFiniteFxCoord(e.x) && isFiniteFxCoord(e.y)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function countThrottledPointRadiusPool(
+  pool: readonly {
+    readonly active: boolean;
+    readonly bright: boolean;
+    readonly remainingMs: number;
+    readonly lifeMs: number;
+    readonly x: number;
+    readonly y: number;
+    readonly radiusPx: number;
+  }[],
+): number {
+  let count = 0;
+  for (let i = 0; i < pool.length; i += 1) {
+    const e = pool[i]!;
+    if (
+      isThrottledExpansionSlot(e) &&
+      isFiniteFxCoord(e.x) &&
+      isFiniteFxCoord(e.y) &&
+      isFiniteFxRadius(e.radiusPx)
+    ) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function countThrottledFromToPool(
+  pool: readonly {
+    readonly active: boolean;
+    readonly bright: boolean;
+    readonly remainingMs: number;
+    readonly lifeMs: number;
+    readonly fromX: number;
+    readonly fromY: number;
+    readonly toX: number;
+    readonly toY: number;
+  }[],
+): number {
+  let count = 0;
+  for (let i = 0; i < pool.length; i += 1) {
+    const e = pool[i]!;
+    if (
+      isThrottledExpansionSlot(e) &&
+      isFiniteFxCoord(e.fromX) &&
+      isFiniteFxCoord(e.fromY) &&
+      isFiniteFxCoord(e.toX) &&
+      isFiniteFxCoord(e.toY)
+    ) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function countThrottledX1Y1Pool(
+  pool: readonly {
+    readonly active: boolean;
+    readonly bright: boolean;
+    readonly remainingMs: number;
+    readonly lifeMs: number;
+    readonly x1: number;
+    readonly y1: number;
+    readonly x2: number;
+    readonly y2: number;
+  }[],
+): number {
+  let count = 0;
+  for (let i = 0; i < pool.length; i += 1) {
+    const e = pool[i]!;
+    if (
+      isThrottledExpansionSlot(e) &&
+      isFiniteFxCoord(e.x1) &&
+      isFiniteFxCoord(e.y1) &&
+      isFiniteFxCoord(e.x2) &&
+      isFiniteFxCoord(e.y2)
+    ) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function countThrottledLifespanPool(
   pool: readonly {
     readonly active: boolean;
     readonly bright: boolean;
     readonly remainingMs: number;
     readonly lifeMs: number;
   }[],
-  requireMinRatio = true,
 ): number {
   let count = 0;
   for (let i = 0; i < pool.length; i += 1) {
-    const e = pool[i]!;
-    if (
-      isLiveExpansionFxEntry(e) &&
-      !e.bright &&
-      (!requireMinRatio || e.remainingMs / Math.max(1, e.lifeMs) > 0.01)
-    ) {
+    if (isThrottledExpansionSlot(pool[i]!, false)) {
       count += 1;
     }
   }
@@ -14605,7 +14730,7 @@ export class AshtideScene extends Phaser.Scene {
     const tipAx = getTurretMuzzleTipAxial('returning_blade', 0);
     const catchX = tx + Math.cos(aimAngle) * tipAx;
     const catchY = ty + Math.sin(aimAngle) * tipAx;
-    if (!Number.isFinite(catchX) || !Number.isFinite(catchY)) {
+    if (!this.isValidWorldFxCoord(catchX, catchY)) {
       return;
     }
     const liveProjs = this.sim.projectiles;
@@ -18088,7 +18213,7 @@ export class AshtideScene extends Phaser.Scene {
           zoomY: this.viewportZoomY,
           textResolution: this.textResolution,
         },
-        accessibility: { ...this.accessibility },
+        accessibility: { ...this.accessibility, reducedMotion: this.isReducedMotionActive() },
         ashers,
         projectilesCount: this.sim.projectiles.length,
         stressTargetCount: this.stressTargetCount,
@@ -23685,10 +23810,8 @@ export class AshtideScene extends Phaser.Scene {
     const len = this.barrageBoltPool.length;
     if (
       len === 0 ||
-      !Number.isFinite(sx) ||
-      !Number.isFinite(sy) ||
-      !Number.isFinite(tx) ||
-      !Number.isFinite(ty)
+      !this.isValidWorldFxCoord(sx, sy) ||
+      !this.isValidWorldFxCoord(tx, ty)
     ) {
       return;
     }
@@ -24031,10 +24154,8 @@ export class AshtideScene extends Phaser.Scene {
     const len = this.bossFlankCuePool.length;
     if (
       len === 0 ||
-      !Number.isFinite(sx) ||
-      !Number.isFinite(sy) ||
-      !Number.isFinite(tx) ||
-      !Number.isFinite(ty)
+      !this.isValidWorldFxCoord(sx, sy) ||
+      !this.isValidWorldFxCoord(tx, ty)
     ) {
       return;
     }
@@ -24061,7 +24182,8 @@ export class AshtideScene extends Phaser.Scene {
     slot.cy = Math.min(sy, ty) - 22;
     slot.tx = tx;
     slot.ty = ty;
-    slot.targetRadius = Number.isFinite(targetRadius) && targetRadius > 0 ? targetRadius : 12;
+    slot.targetRadius =
+      Number.isFinite(targetRadius) && targetRadius > 0 ? Math.min(1e4, targetRadius) : 12;
     slot.isWarder = cueKind === 0;
     slot.cueKind = cueKind;
     slot.bright = this.acquireBossFlankCueBright(tick);
@@ -24252,9 +24374,8 @@ export class AshtideScene extends Phaser.Scene {
     const len = this.bossInterruptRecoilTrails.length;
     if (
       len === 0 ||
-      !Number.isFinite(x) ||
-      !Number.isFinite(fromY) ||
-      !Number.isFinite(toY) ||
+      !this.isValidWorldFxCoord(x, fromY) ||
+      !this.isValidWorldFxCoord(x, toY) ||
       fromY - toY < BOSS_INTERRUPT_RECOIL_MIN_PUSHBACK_PX
     ) {
       return;
@@ -24287,7 +24408,7 @@ export class AshtideScene extends Phaser.Scene {
     slot.x = x;
     slot.fromY = fromY;
     slot.toY = toY;
-    slot.radius = Number.isFinite(radius) && radius > 0 ? radius : 46;
+    slot.radius = clamp(Number.isFinite(radius) && radius > 0 ? radius : 46, 1, 1e4);
     slot.accentHex = accentHex;
     slot.elapsedMs = 0;
     slot.durationMs =
@@ -24634,6 +24755,7 @@ export class AshtideScene extends Phaser.Scene {
       readonly active: boolean;
       readonly bright: boolean;
       readonly remainingMs: number;
+      readonly lifeMs: number;
     }[],
     cursor: number,
     incomingBright: boolean,
@@ -24641,7 +24763,7 @@ export class AshtideScene extends Phaser.Scene {
     const len = pool.length;
     for (let step = 0; step < len; step += 1) {
       const idx = (cursor + step) % len;
-      if (!pool[idx]!.active) {
+      if (!isLiveExpansionFxEntry(pool[idx]!)) {
         return idx;
       }
     }
@@ -24681,10 +24803,8 @@ export class AshtideScene extends Phaser.Scene {
     const len = this.arcChainFxPool.length;
     if (
       len === 0 ||
-      !Number.isFinite(fromX) ||
-      !Number.isFinite(fromY) ||
-      !Number.isFinite(toX) ||
-      !Number.isFinite(toY)
+      !this.isValidWorldFxCoord(fromX, fromY) ||
+      !this.isValidWorldFxCoord(toX, toY)
     ) {
       return;
     }
@@ -24721,7 +24841,7 @@ export class AshtideScene extends Phaser.Scene {
     bright = true,
   ): void {
     const len = this.bankshotSparkFxPool.length;
-    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) {
+    if (len === 0 || !this.isValidWorldFxCoord(x, y)) {
       return;
     }
     const slotIdx = this.selectExpansionFxSlotIndex(
@@ -24753,7 +24873,7 @@ export class AshtideScene extends Phaser.Scene {
     bright = true,
   ): void {
     const len = this.overkillRingFxPool.length;
-    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) {
+    if (len === 0 || !this.isValidWorldFxCoord(x, y)) {
       return;
     }
     const slotIdx = this.selectExpansionFxSlotIndex(
@@ -24766,7 +24886,7 @@ export class AshtideScene extends Phaser.Scene {
     target.active = true;
     target.x = x;
     target.y = y;
-    target.radius = Math.max(12, Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 48.75);
+    target.radius = clamp(Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 48.75, 12, 1e4);
     target.angle = angle !== undefined && Number.isFinite(angle) ? angle : Number.NaN;
     target.bright = bright;
     target.remainingMs = OVERKILL_RING_FX_LIFE_MS;
@@ -24782,7 +24902,7 @@ export class AshtideScene extends Phaser.Scene {
     bright = true,
   ): void {
     const len = this.emberBurstFxPool.length;
-    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) {
+    if (len === 0 || !this.isValidWorldFxCoord(x, y)) {
       return;
     }
     const slotIdx = this.selectExpansionFxSlotIndex(
@@ -24795,7 +24915,7 @@ export class AshtideScene extends Phaser.Scene {
     target.active = true;
     target.x = x;
     target.y = y;
-    target.radius = Math.max(12, Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 58.5);
+    target.radius = clamp(Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 58.5, 12, 1e4);
     target.charges = clamp(Math.floor(Number.isFinite(charges) ? charges : 1), 1, 4);
     target.bright = bright;
     target.seed =
@@ -24818,7 +24938,12 @@ export class AshtideScene extends Phaser.Scene {
     bright = true,
   ): void {
     const len = this.quenchConeFxPool.length;
-    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(angle)) {
+    if (
+      len === 0 ||
+      !this.isValidWorldFxCoord(x, y) ||
+      !Number.isFinite(angle) ||
+      Math.abs(angle) > 1e6
+    ) {
       return;
     }
     const slotIdx = this.selectExpansionFxSlotIndex(
@@ -24832,7 +24957,7 @@ export class AshtideScene extends Phaser.Scene {
     target.x = x;
     target.y = y;
     target.angle = angle;
-    target.rangePx = Math.max(12, Number.isFinite(rangePx) && rangePx > 0 ? rangePx : 255);
+    target.rangePx = clamp(Number.isFinite(rangePx) && rangePx > 0 ? rangePx : 255, 12, 1e4);
     target.halfAngleRad = clamp(
       Number.isFinite(halfAngleRad) && halfAngleRad > 0 ? halfAngleRad : (12 * Math.PI) / 180,
       0.01,
@@ -24857,7 +24982,7 @@ export class AshtideScene extends Phaser.Scene {
     bright = true,
   ): void {
     const len = this.fuelAirFxPool.length;
-    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) {
+    if (len === 0 || !this.isValidWorldFxCoord(x, y)) {
       return;
     }
     const slotIdx = this.selectExpansionFxSlotIndex(
@@ -24870,7 +24995,7 @@ export class AshtideScene extends Phaser.Scene {
     target.active = true;
     target.x = x;
     target.y = y;
-    target.radiusPx = Math.max(12, Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 72);
+    target.radiusPx = clamp(Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 72, 12, 1e4);
     target.bright = bright;
     target.seed =
       (Math.imul(Math.trunc(tick) | 0, 73856093) ^
@@ -24889,7 +25014,7 @@ export class AshtideScene extends Phaser.Scene {
     bright = true,
   ): void {
     const len = this.bulwarkSlamFxPool.length;
-    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) {
+    if (len === 0 || !this.isValidWorldFxCoord(x, y)) {
       return;
     }
     const slotIdx = this.selectExpansionFxSlotIndex(
@@ -24902,7 +25027,7 @@ export class AshtideScene extends Phaser.Scene {
     target.active = true;
     target.x = x;
     target.y = y;
-    target.radiusPx = Math.max(16, Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 240);
+    target.radiusPx = clamp(Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 240, 16, 1e4);
     target.bright = bright;
     target.remainingMs = BULWARK_SLAM_FX_LIFE_MS;
     target.lifeMs = BULWARK_SLAM_FX_LIFE_MS;
@@ -24912,7 +25037,7 @@ export class AshtideScene extends Phaser.Scene {
     x: number, y: number, radiusPx: number, stacks: number, tick: number, bright: boolean,
   ): void {
     const len = this.furnaceBlastFxPool.length;
-    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (len === 0 || !this.isValidWorldFxCoord(x, y)) return;
     const slotIdx = this.selectExpansionFxSlotIndex(
       this.furnaceBlastFxPool,
       this.furnaceBlastFxCursor,
@@ -24923,7 +25048,7 @@ export class AshtideScene extends Phaser.Scene {
     target.active = true;
     target.x = x;
     target.y = y;
-    target.radiusPx = Math.max(16, Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 68);
+    target.radiusPx = clamp(Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 68, 16, 1e4);
     target.stacks = clamp(Number.isFinite(stacks) ? Math.floor(stacks) : 1, 1, 5);
     target.bright = bright;
     target.seed = (Math.imul(Math.trunc(tick) | 0, 73856093) ^ Math.imul(Math.trunc(x * 13) | 0, 19349663) ^ Math.imul(this.furnaceBlastFxCursor | 0, 2654435761)) >>> 0;
@@ -24933,7 +25058,7 @@ export class AshtideScene extends Phaser.Scene {
 
   private spawnResonanceCraterFx(x: number, y: number, radiusPx: number, tick: number, bright: boolean): void {
     const len = this.resonanceCraterFxPool.length;
-    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (len === 0 || !this.isValidWorldFxCoord(x, y)) return;
     const slotIdx = this.selectExpansionFxSlotIndex(
       this.resonanceCraterFxPool,
       this.resonanceCraterFxCursor,
@@ -24944,9 +25069,10 @@ export class AshtideScene extends Phaser.Scene {
     target.active = true;
     target.x = x;
     target.y = y;
-    target.radiusPx = Math.max(
-      16,
+    target.radiusPx = clamp(
       Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : RESONANCE_CRATER_DEFAULT_RADIUS_PX,
+      16,
+      1e4,
     );
     target.bright = bright;
     target.seed = (Math.imul(Math.trunc(tick) | 0, 73856093) ^ Math.imul(Math.trunc(y * 17) | 0, 83492791) ^ Math.imul(this.resonanceCraterFxCursor | 0, 2654435761)) >>> 0;
@@ -24956,7 +25082,7 @@ export class AshtideScene extends Phaser.Scene {
 
   private spawnCapacitorStrikeFx(x: number, y: number, radiusPx: number, tick: number, bright: boolean): void {
     const len = this.capacitorStrikeFxPool.length;
-    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (len === 0 || !this.isValidWorldFxCoord(x, y)) return;
     const slotIdx = this.selectExpansionFxSlotIndex(
       this.capacitorStrikeFxPool,
       this.capacitorStrikeFxCursor,
@@ -24978,7 +25104,7 @@ export class AshtideScene extends Phaser.Scene {
     x: number, y: number, radiusPx: number, empowered: boolean, tick: number, bright: boolean,
   ): void {
     const len = this.slagMineBlastFxPool.length;
-    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (len === 0 || !this.isValidWorldFxCoord(x, y)) return;
     const slotIdx = this.selectExpansionFxSlotIndex(
       this.slagMineBlastFxPool,
       this.slagMineBlastFxCursor,
@@ -24989,7 +25115,7 @@ export class AshtideScene extends Phaser.Scene {
     target.active = true;
     target.x = x;
     target.y = y;
-    target.radiusPx = Math.max(16, Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 72);
+    target.radiusPx = clamp(Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 72, 16, 1e4);
     target.empowered = empowered;
     target.bright = bright;
     target.seed = (Math.imul(Math.trunc(tick) | 0, 73856093) ^ Math.imul(Math.trunc(x * 23) | 0, 83492791) ^ Math.imul(this.slagMineBlastFxCursor | 0, 2654435761)) >>> 0;
@@ -25001,13 +25127,13 @@ export class AshtideScene extends Phaser.Scene {
     x: number, y: number, radiusPx: number, angleRad: number, refunded: boolean, tick: number, bright: boolean,
   ): void {
     const len = this.terminalExecutionFxPool.length;
-    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (len === 0 || !this.isValidWorldFxCoord(x, y) || !Number.isFinite(angleRad) || Math.abs(angleRad) > 1e6) return;
     const slotIdx = this.selectExpansionFxSlotIndex(this.terminalExecutionFxPool, this.terminalExecutionFxCursor, bright);
     const target = this.terminalExecutionFxPool[slotIdx]!;
     this.terminalExecutionFxCursor = (slotIdx + 1) % len;
     target.active = true; target.x = x; target.y = y;
     target.radiusPx = clamp(Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 32, 20, 48);
-    target.angleRad = Number.isFinite(angleRad) ? angleRad : -Math.PI * 0.5;
+    target.angleRad = angleRad;
     target.refunded = refunded; target.bright = bright;
     target.seed = (Math.imul(Math.trunc(tick) | 0, 73856093) ^ Math.imul(Math.trunc(x * 29) | 0, 19349663) ^ Math.imul(this.terminalExecutionFxCursor | 0, 2654435761)) >>> 0;
     target.remainingMs = TERMINAL_EXECUTION_FX_LIFE_MS; target.lifeMs = TERMINAL_EXECUTION_FX_LIFE_MS;
@@ -25015,12 +25141,12 @@ export class AshtideScene extends Phaser.Scene {
 
   private spawnCinderletDetonateFx(x: number, y: number, radiusPx: number, tick: number, bright: boolean): void {
     const len = this.cinderletDetonateFxPool.length;
-    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (len === 0 || !this.isValidWorldFxCoord(x, y)) return;
     const slotIdx = this.selectExpansionFxSlotIndex(this.cinderletDetonateFxPool, this.cinderletDetonateFxCursor, bright);
     const target = this.cinderletDetonateFxPool[slotIdx]!;
     this.cinderletDetonateFxCursor = (slotIdx + 1) % len;
     target.active = true; target.x = x; target.y = y;
-    target.radiusPx = Math.max(14, Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 48);
+    target.radiusPx = clamp(Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : 48, 14, 1e4);
     target.bright = bright;
     target.seed = (Math.imul(Math.trunc(tick) | 0, 73856093) ^ Math.imul(Math.trunc(y * 31) | 0, 83492791) ^ Math.imul(this.cinderletDetonateFxCursor | 0, 2654435761)) >>> 0;
     target.remainingMs = CINDERLET_DETONATE_FX_LIFE_MS; target.lifeMs = CINDERLET_DETONATE_FX_LIFE_MS;
@@ -25028,12 +25154,12 @@ export class AshtideScene extends Phaser.Scene {
 
   private spawnTrenchSpikeFx(x: number, y: number, radiusPx: number, bright: boolean): void {
     const len = this.trenchSpikeFxPool.length;
-    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (len === 0 || !this.isValidWorldFxCoord(x, y)) return;
     const slotIdx = this.selectExpansionFxSlotIndex(this.trenchSpikeFxPool, this.trenchSpikeFxCursor, bright);
     const target = this.trenchSpikeFxPool[slotIdx]!;
     this.trenchSpikeFxCursor = (slotIdx + 1) % len;
     target.active = true; target.x = x; target.y = y;
-    target.radiusPx = Math.max(20, Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : TRENCH_SPIKE_DEFAULT_RADIUS_PX);
+    target.radiusPx = clamp(Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : TRENCH_SPIKE_DEFAULT_RADIUS_PX, 20, 1e4);
     target.bright = bright; target.remainingMs = TRENCH_SPIKE_FX_LIFE_MS; target.lifeMs = TRENCH_SPIKE_FX_LIFE_MS;
   }
 
@@ -25185,7 +25311,13 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
     }
-    if (!isTerminal || this.terminalExecutionFxPool.length === 0 || !Number.isFinite(ev.x) || !Number.isFinite(ev.y)) return;
+    if (
+      !isTerminal ||
+      this.terminalExecutionFxPool.length === 0 ||
+      !this.isValidWorldFxCoord(ev.x, ev.y) ||
+      !Number.isFinite(ev.angle) ||
+      Math.abs(ev.angle) > 1e6
+    ) return;
     const slashBright = this.acquireExpansionBright(this.terminalExecutionBrightCooldownMs, ev.tick, EXPANSION_OWNER_TERMINAL_EXECUTION);
     if (slashBright) this.terminalExecutionBrightCooldownMs = BATCH3A_BRIGHT_COOLDOWN_MS;
     this.spawnTerminalExecutionFx(ev.x, ev.y, clamp(entityRadius * 1.9, 24, 46), ev.angle, refunded, ev.tick, slashBright);
@@ -25236,19 +25368,22 @@ export class AshtideScene extends Phaser.Scene {
     tick: number, bright: boolean,
   ): void {
     const len = this.slagContagionFxPool.length;
-    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(targetCount) || Math.floor(targetCount) <= 0) return;
+    if (len === 0 || !this.isValidWorldFxCoord(x, y) || !Number.isFinite(targetCount) || Math.floor(targetCount) <= 0) return;
     const slotIdx = this.selectExpansionFxSlotIndex(this.slagContagionFxPool, this.slagContagionFxCursor, bright);
     const target = this.slagContagionFxPool[slotIdx]!;
     this.slagContagionFxCursor = (slotIdx + 1) % len;
     target.active = true; target.x = x; target.y = y;
-    target.radiusPx = Math.max(18, Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : SLAG_CONTAGION_DEFAULT_RADIUS_PX);
+    target.radiusPx = clamp(Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : SLAG_CONTAGION_DEFAULT_RADIUS_PX, 18, 1e4);
     target.targetCount = clamp(Math.floor(targetCount), 1, 3);
-    target.t0x = t0x !== undefined && Number.isFinite(t0x) ? t0x : Number.NaN;
-    target.t0y = t0y !== undefined && Number.isFinite(t0y) ? t0y : Number.NaN;
-    target.t1x = t1x !== undefined && Number.isFinite(t1x) ? t1x : Number.NaN;
-    target.t1y = t1y !== undefined && Number.isFinite(t1y) ? t1y : Number.NaN;
-    target.t2x = t2x !== undefined && Number.isFinite(t2x) ? t2x : Number.NaN;
-    target.t2y = t2y !== undefined && Number.isFinite(t2y) ? t2y : Number.NaN;
+    const t0Ok = t0x !== undefined && t0y !== undefined && this.isValidWorldFxCoord(t0x, t0y);
+    const t1Ok = t1x !== undefined && t1y !== undefined && this.isValidWorldFxCoord(t1x, t1y);
+    const t2Ok = t2x !== undefined && t2y !== undefined && this.isValidWorldFxCoord(t2x, t2y);
+    target.t0x = t0Ok ? t0x! : Number.NaN;
+    target.t0y = t0Ok ? t0y! : Number.NaN;
+    target.t1x = t1Ok ? t1x! : Number.NaN;
+    target.t1y = t1Ok ? t1y! : Number.NaN;
+    target.t2x = t2Ok ? t2x! : Number.NaN;
+    target.t2y = t2Ok ? t2y! : Number.NaN;
     target.bright = bright;
     target.seed = (Math.imul(Math.trunc(tick) | 0, 73856093) ^ Math.imul(Math.trunc(x * 19) | 0, 19349663) ^ Math.imul(this.slagContagionFxCursor | 0, 2654435761)) >>> 0;
     target.remainingMs = SLAG_CONTAGION_FX_LIFE_MS; target.lifeMs = SLAG_CONTAGION_FX_LIFE_MS;
@@ -25258,7 +25393,7 @@ export class AshtideScene extends Phaser.Scene {
     fromX: number, fromY: number, toX: number, toY: number, shredRatio: number, tick: number, bright: boolean,
   ): void {
     const len = this.shredResonanceFxPool.length;
-    if (len === 0 || !Number.isFinite(fromX) || !Number.isFinite(fromY) || !Number.isFinite(toX) || !Number.isFinite(toY) || Math.hypot(toX - fromX, toY - fromY) <= 1e-3) return;
+    if (len === 0 || !this.isValidWorldFxCoord(fromX, fromY) || !this.isValidWorldFxCoord(toX, toY) || Math.hypot(toX - fromX, toY - fromY) <= 1e-3) return;
     const slotIdx = this.selectExpansionFxSlotIndex(this.shredResonanceFxPool, this.shredResonanceFxCursor, bright);
     const target = this.shredResonanceFxPool[slotIdx]!;
     this.shredResonanceFxCursor = (slotIdx + 1) % len;
@@ -25284,12 +25419,12 @@ export class AshtideScene extends Phaser.Scene {
     x: number, y: number, radiusPx: number, hitTurret: boolean, tick: number, bright: boolean,
   ): void {
     const len = this.volatileAshfallFxPool.length;
-    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (len === 0 || !this.isValidWorldFxCoord(x, y)) return;
     const slotIdx = this.selectExpansionFxSlotIndex(this.volatileAshfallFxPool, this.volatileAshfallFxCursor, bright);
     const target = this.volatileAshfallFxPool[slotIdx]!;
     this.volatileAshfallFxCursor = (slotIdx + 1) % len;
     target.active = true; target.x = x; target.y = y;
-    target.radiusPx = Math.max(16, Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : VOLATILE_ASHFALL_DEFAULT_RADIUS_PX);
+    target.radiusPx = clamp(Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : VOLATILE_ASHFALL_DEFAULT_RADIUS_PX, 16, 1e4);
     target.hitTurret = hitTurret; target.bright = bright;
     target.seed = (Math.imul(Math.trunc(tick) | 0, 73856093) ^ Math.imul(Math.trunc(x * 31) | 0, 19349663) ^ Math.imul(this.volatileAshfallFxCursor | 0, 2654435761)) >>> 0;
     target.remainingMs = VOLATILE_ASHFALL_FX_LIFE_MS; target.lifeMs = VOLATILE_ASHFALL_FX_LIFE_MS;
@@ -25299,12 +25434,12 @@ export class AshtideScene extends Phaser.Scene {
     x: number, y: number, radiusPx: number, side: -1 | 1, tick: number, bright: boolean,
   ): void {
     const len = this.gravityBarricadeBlastFxPool.length;
-    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (len === 0 || !this.isValidWorldFxCoord(x, y)) return;
     const slotIdx = this.selectExpansionFxSlotIndex(this.gravityBarricadeBlastFxPool, this.gravityBarricadeBlastFxCursor, bright);
     const target = this.gravityBarricadeBlastFxPool[slotIdx]!;
     this.gravityBarricadeBlastFxCursor = (slotIdx + 1) % len;
     target.active = true; target.x = x; target.y = y;
-    target.radiusPx = Math.max(16, Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : GRAVITY_BARRICADE_DEFAULT_BLAST_RADIUS_PX);
+    target.radiusPx = clamp(Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : GRAVITY_BARRICADE_DEFAULT_BLAST_RADIUS_PX, 16, 1e4);
     target.side = side; target.bright = bright;
     target.seed = (Math.imul(Math.trunc(tick) | 0, 73856093) ^ Math.imul(Math.trunc(y * 37) | 0, 83492791) ^ Math.imul(this.gravityBarricadeBlastFxCursor | 0, 2654435761)) >>> 0;
     target.remainingMs = GRAVITY_BARRICADE_BLAST_FX_LIFE_MS; target.lifeMs = GRAVITY_BARRICADE_BLAST_FX_LIFE_MS;
@@ -25314,14 +25449,18 @@ export class AshtideScene extends Phaser.Scene {
     x: number, y: number, dirAngle: number, lengthPx: number, halfAngleRad: number, tick: number, bright: boolean,
   ): void {
     const len = this.shatterBreachFxPool.length;
-    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(dirAngle)) return;
+    if (len === 0 || !this.isValidWorldFxCoord(x, y) || !Number.isFinite(dirAngle) || Math.abs(dirAngle) > 1e6) return;
     const slotIdx = this.selectExpansionFxSlotIndex(this.shatterBreachFxPool, this.shatterBreachFxCursor, bright);
     const target = this.shatterBreachFxPool[slotIdx]!;
     this.shatterBreachFxCursor = (slotIdx + 1) % len;
     target.active = true; target.x = x; target.y = y;
     target.dirAngle = dirAngle;
-    target.lengthPx = Math.max(24, Number.isFinite(lengthPx) && lengthPx > 0 ? lengthPx : SHATTER_BREACH_DEFAULT_LEN_PX);
-    target.halfAngleRad = Number.isFinite(halfAngleRad) && halfAngleRad > 0 ? halfAngleRad : SHATTER_BREACH_DEFAULT_HALF_ANGLE_RAD;
+    target.lengthPx = clamp(Number.isFinite(lengthPx) && lengthPx > 0 ? lengthPx : SHATTER_BREACH_DEFAULT_LEN_PX, 24, 1e4);
+    target.halfAngleRad = clamp(
+      Number.isFinite(halfAngleRad) && halfAngleRad > 0 ? halfAngleRad : SHATTER_BREACH_DEFAULT_HALF_ANGLE_RAD,
+      0.01,
+      Math.PI * 0.99,
+    );
     target.bright = bright;
     target.seed = (Math.imul(Math.trunc(tick) | 0, 73856093) ^ Math.imul(Math.trunc(x * 29) | 0, 19349663) ^ Math.imul(this.shatterBreachFxCursor | 0, 2654435761)) >>> 0;
     target.remainingMs = SHATTER_BREACH_FX_LIFE_MS; target.lifeMs = SHATTER_BREACH_FX_LIFE_MS;
@@ -25331,7 +25470,7 @@ export class AshtideScene extends Phaser.Scene {
     x1: number, y1: number, x2: number, y2: number, bright: boolean,
   ): void {
     const len = this.filamentSpawnFxPool.length;
-    if (len === 0 || !Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) return;
+    if (len === 0 || !this.isValidWorldFxCoord(x1, y1) || !this.isValidWorldFxCoord(x2, y2)) return;
     const slotIdx = this.selectExpansionFxSlotIndex(this.filamentSpawnFxPool, this.filamentSpawnFxCursor, bright);
     const target = this.filamentSpawnFxPool[slotIdx]!;
     this.filamentSpawnFxCursor = (slotIdx + 1) % len;
@@ -25341,9 +25480,26 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private spawnChainSweep(cluster: KillClusterOutput): void {
-    if (this.chainSweeps.length === 0) {
+    if (this.chainSweeps.length === 0 || !cluster) {
       return;
     }
+    const rawCluster = cluster as KillClusterOutput & {
+      readonly centroidX?: number;
+      readonly centroidY?: number;
+      readonly anchorX?: number;
+      readonly anchorY?: number;
+      readonly radiusPx?: number;
+    };
+    const cx = rawCluster.x ?? rawCluster.centroidX ?? rawCluster.anchorX;
+    const cy = rawCluster.y ?? rawCluster.centroidY ?? rawCluster.anchorY;
+    if (cx === undefined || cy === undefined || !this.isValidWorldFxCoord(cx, cy)) {
+      return;
+    }
+    const rawSpan = rawCluster.spanRadius ?? rawCluster.radiusPx;
+    if (rawSpan !== undefined && (!Number.isFinite(rawSpan) || rawSpan <= 0 || rawSpan > 1e4)) {
+      return;
+    }
+    const safeSpanRadius = rawSpan ?? 48;
     const safeTick = Number.isFinite(this.sim.tick) ? Math.trunc(this.sim.tick) : -1;
     const rawLock = this.externalSceneBrightLockMs;
     const lockCorrupt = isCorruptOrOverCapCooldown(rawLock, CHAIN_SWEEP_BRIGHT_COOLDOWN_MS);
@@ -25398,8 +25554,12 @@ export class AshtideScene extends Phaser.Scene {
         if (!s.active || s.bright !== false) {
           continue;
         }
+        if (!isLiveElapsedFxTiming(s.active, s.elapsedMs, s.lifeMs)) {
+          s.active = false;
+          continue;
+        }
         activeThrottled += 1;
-        const remainingMs = Math.max(0, s.lifeMs - s.elapsedMs);
+        const remainingMs = s.lifeMs - s.elapsedMs;
         if (
           oldestThrottled === null ||
           remainingMs < lowestRemainingMs ||
@@ -25420,7 +25580,7 @@ export class AshtideScene extends Phaser.Scene {
     if (chosen === null) {
       for (let i = 0; i < this.chainSweeps.length; i += 1) {
         const s = this.chainSweeps[i]!;
-        if (!s.active) {
+        if (!isLiveElapsedFxTiming(s.active, s.elapsedMs, s.lifeMs)) {
           chosen = s;
           break;
         }
@@ -25432,17 +25592,30 @@ export class AshtideScene extends Phaser.Scene {
     const target = chosen ?? oldest;
     target.active = true;
     target.tier = cluster.tier;
-    target.x = cluster.x;
-    target.y = cluster.y;
-    target.spanRadius = cluster.spanRadius;
+    target.x = cx;
+    target.y = cy;
+    target.spanRadius = safeSpanRadius;
     target.ringAlpha =
-      cluster.ringAlpha > 0 ? cluster.ringAlpha : cluster.tier === 'collapse' ? 0.56 : 0.46;
+      Number.isFinite(cluster.ringAlpha) && cluster.ringAlpha > 0
+        ? cluster.ringAlpha
+        : cluster.tier === 'collapse'
+          ? 0.56
+          : 0.46;
     target.bright = bright;
-    const ptCount = Math.min(6, cluster.chainPointCount);
+    const ptCount = Number.isFinite(cluster.chainPointCount)
+      ? clamp(Math.floor(cluster.chainPointCount), 0, 6)
+      : 0;
     target.pointCount = ptCount;
     for (let i = 0; i < ptCount; i += 1) {
-      target.xs[i] = cluster.chainPointsX[i] ?? cluster.x;
-      target.ys[i] = cluster.chainPointsY[i] ?? cluster.y;
+      const px = cluster.chainPointsX?.[i];
+      const py = cluster.chainPointsY?.[i];
+      if (px !== undefined && py !== undefined && this.isValidWorldFxCoord(px, py)) {
+        target.xs[i] = px;
+        target.ys[i] = py;
+      } else {
+        target.xs[i] = cx;
+        target.ys[i] = cy;
+      }
     }
     target.elapsedMs = 0;
     target.lifeMs = cluster.tier === 'collapse' ? 320 : 240;
@@ -25451,7 +25624,19 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private emitAshCollapsePlume(cluster: KillClusterOutput, _flashVisible: boolean): void {
-    const baseCount = Math.max(4, cluster.particleBudget);
+    if (
+      !cluster ||
+      !this.isValidWorldFxCoord(cluster.x, cluster.y) ||
+      !Number.isFinite(cluster.spanRadius) ||
+      !(cluster.spanRadius > 0) ||
+      cluster.spanRadius > 1e4 ||
+      !Number.isFinite(cluster.angle) ||
+      Math.abs(cluster.angle) > 1e6
+    ) {
+      return;
+    }
+    const rawBudget = Number.isFinite(cluster.particleBudget) ? cluster.particleBudget : 4;
+    const baseCount = clamp(Math.floor(rawBudget), 4, 64);
     const isCollapse = cluster.tier === 'collapse';
     const isBossOrCrit = cluster.isBoss === true || cluster.hasCrit === true || isCollapse;
     const plumePriority: CombatParticlePriority = cluster.isBoss === true ? 3 : 2;
@@ -25528,7 +25713,14 @@ export class AshtideScene extends Phaser.Scene {
     lifeMs: number,
     bright = true,
   ): void {
-    if (this.blastBands.length === 0) {
+    if (
+      this.blastBands.length === 0 ||
+      !this.isValidWorldFxCoord(leftX, startY) ||
+      !this.isValidWorldFxCoord(rightX, endY) ||
+      !(rightX > leftX) ||
+      !Number.isFinite(lifeMs) ||
+      !(lifeMs > 0)
+    ) {
       return;
     }
     let chosen: BlastBandEffect | null = null;
@@ -26092,8 +26284,11 @@ export class AshtideScene extends Phaser.Scene {
       !this.isValidWorldFxCoord(x, y) ||
       !Number.isFinite(vx) ||
       !Number.isFinite(vy) ||
+      Math.abs(vx) > 1e6 ||
+      Math.abs(vy) > 1e6 ||
       !Number.isFinite(size) ||
       !(size > 0) ||
+      size > 1e4 ||
       !Number.isFinite(lifeMs) ||
       !(lifeMs > 0) ||
       !Number.isFinite(color)
@@ -28517,13 +28712,24 @@ export class AshtideScene extends Phaser.Scene {
             Math.abs(turret.y) <= 1e6 &&
             Number.isFinite(ev.angle) &&
             Math.abs(ev.angle) <= 1e6;
-          this.muzzleFlash.x = hasValidTurretOrigin
+          const resolvedMuzzleX = hasValidTurretOrigin
             ? turret.x + Math.cos(ev.angle) * muzzleTipAxial
             : ev.muzzleX;
-          this.muzzleFlash.y = hasValidTurretOrigin
+          const resolvedMuzzleY = hasValidTurretOrigin
             ? turret.y + Math.sin(ev.angle) * muzzleTipAxial
             : ev.muzzleY;
+          this.muzzleFlash.x = resolvedMuzzleX;
+          this.muzzleFlash.y = resolvedMuzzleY;
           this.muzzleFlash.angle = ev.angle;
+          const hasValidMuzzleFx =
+            this.isValidWorldFxCoord(resolvedMuzzleX, resolvedMuzzleY) &&
+            Number.isFinite(ev.angle) &&
+            Math.abs(ev.angle) <= 1e6;
+          if (!hasValidMuzzleFx) {
+            this.muzzleFlash.remainingMs = 0;
+            this.muzzleFlash.bright = false;
+            break;
+          }
           this.muzzleFlash.remainingMs = 52;
           this.muzzleFlash.totalMs = 52;
           this.muzzleFlashShotSeq = (this.muzzleFlashShotSeq + 1) & 0x7fffffff;
@@ -29756,13 +29962,22 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'overheat_blast': {
-          const endY = Math.max(TOP_ENGAGE_Y, ev.y - ev.radius);
-          const blastBandBright = this.acquireHitImpactRingBright(ev.tick);
-          this.spawnBlastBand(ROAD_LEFT, ROAD_RIGHT, ev.y, endY, 340, blastBandBright);
+          const hasValidOverheatBlast =
+            Number.isFinite(ev.y) &&
+            Math.abs(ev.y) <= 1e6 &&
+            Number.isFinite(ev.radius) &&
+            ev.radius > 0 &&
+            ev.radius <= 1e4;
+          if (hasValidOverheatBlast) {
+            const endY = Math.max(TOP_ENGAGE_Y, ev.y - ev.radius);
+            const blastBandBright = this.acquireHitImpactRingBright(ev.tick);
+            this.spawnBlastBand(ROAD_LEFT, ROAD_RIGHT, ev.y, endY, 340, blastBandBright);
+          }
           this.considerShake('overheat_blast', Math.PI / 2);
           const roadSpan = ROAD_RIGHT - ROAD_LEFT;
           let blastActiveCombat = this.countActiveCombatParticles();
           if (
+            hasValidOverheatBlast &&
             selectCombatParticleSlot(
               this.particles,
               this.particleCursor,
@@ -29984,40 +30199,43 @@ export class AshtideScene extends Phaser.Scene {
               } else {
                 this.considerCustomShake(2.1, breachAngle, 130);
               }
-              const bossMeleeRingBright = this.acquireHitImpactRingBright(ev.tick);
-              const bossMeleeSparkBright = this.acquireSparkBright(ev.tick);
-              this.spawnImpactRing(
-                hitX,
-                hitY,
-                16,
-                74,
-                transientFlashVisible ? 0xf87171 : 0xd99226,
-                240,
-                0.9,
-                bossMeleeRingBright,
-                0,
-                true,
-              );
-              let bossMeleeActiveCombat = this.countActiveCombatParticles();
-              for (let i = 0; i < 10; i += 1) {
-                const ang = -Math.PI + (i / 9) * Math.PI + (this.nextVisualRand() - 0.5) * 0.16;
-                const spd = 110 + this.nextVisualRand() * 140;
-                this.spawnParticle(
+              const hasValidBossMeleeCoord = this.isValidWorldFxCoord(ev.sourceX, hitY);
+              if (hasValidBossMeleeCoord) {
+                const bossMeleeRingBright = this.acquireHitImpactRingBright(ev.tick);
+                const bossMeleeSparkBright = this.acquireSparkBright(ev.tick);
+                this.spawnImpactRing(
                   hitX,
-                  hitY - 2,
-                  Math.cos(ang) * spd,
-                  Math.sin(ang) * spd,
-                  3.2 + this.nextVisualRand() * 2.0,
-                  transientFlashVisible ? (i % 2 === 0 ? 0xfb923c : 0xfbbf24) : 0xd99226,
-                  180 + this.nextVisualRand() * 120,
-                  'spark',
-                  false,
-                  bossMeleeSparkBright,
+                  hitY,
+                  16,
+                  74,
+                  transientFlashVisible ? 0xf87171 : 0xd99226,
+                  240,
+                  0.9,
+                  bossMeleeRingBright,
                   0,
-                  3,
-                  bossMeleeActiveCombat,
+                  true,
                 );
-                bossMeleeActiveCombat += this.lastSpawnCombatDelta;
+                let bossMeleeActiveCombat = this.countActiveCombatParticles();
+                for (let i = 0; i < 10; i += 1) {
+                  const ang = -Math.PI + (i / 9) * Math.PI + (this.nextVisualRand() - 0.5) * 0.16;
+                  const spd = 110 + this.nextVisualRand() * 140;
+                  this.spawnParticle(
+                    hitX,
+                    hitY - 2,
+                    Math.cos(ang) * spd,
+                    Math.sin(ang) * spd,
+                    3.2 + this.nextVisualRand() * 2.0,
+                    transientFlashVisible ? (i % 2 === 0 ? 0xfb923c : 0xfbbf24) : 0xd99226,
+                    180 + this.nextVisualRand() * 120,
+                    'spark',
+                    false,
+                    bossMeleeSparkBright,
+                    0,
+                    3,
+                    bossMeleeActiveCombat,
+                  );
+                  bossMeleeActiveCombat += this.lastSpawnCombatDelta;
+                }
               }
             } else {
               // Boss ranged_barrage impact along defenseLineY (never triggers spitter acid FX/SFX)
@@ -30030,59 +30248,62 @@ export class AshtideScene extends Phaser.Scene {
               } else {
                 this.considerCustomShake(1.8, breachAngle, 130);
               }
-              const explicitBarrageCount =
-                this.sameTickBarrageBossId === ev.targetId && this.sameTickBarrageCount > 0
-                  ? this.sameTickBarrageCount
-                  : undefined;
-              const barrageCount = this.resolveBossBarrageCount(
-                livingAttacker,
-                preSnap?.kind,
-                explicitBarrageCount,
-              );
-              const impactSpanX = barrageCount > 3 ? 52 : 36;
-              const sparksPerImpact = barrageCount >= 5 ? 3 : 4;
-              const barrageHitRingBright = this.acquireHitImpactRingBright(ev.tick);
-              const barrageHitSparkBright = this.acquireSparkBright(ev.tick);
-              let barrageHitActiveCombat = this.countActiveCombatParticles();
-              for (let idx = 0; idx < barrageCount; idx += 1) {
-                const lane = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
-                const bx = clamp(hitX + lane * impactSpanX, roadMinX, roadMaxX);
-                const isCenter = Math.abs(lane) < 0.01;
-                this.spawnImpactRing(
-                  bx,
-                  hitY,
-                  10,
-                  44,
-                  transientFlashVisible ? (isCenter ? 0xf87171 : 0xfb923c) : 0xd99226,
-                  200,
-                  0.86,
-                  barrageHitRingBright,
-                  0,
-                  true,
+              const hasValidBarrageHitCoord = this.isValidWorldFxCoord(ev.sourceX, hitY);
+              if (hasValidBarrageHitCoord) {
+                const explicitBarrageCount =
+                  this.sameTickBarrageBossId === ev.targetId && this.sameTickBarrageCount > 0
+                    ? this.sameTickBarrageCount
+                    : undefined;
+                const barrageCount = this.resolveBossBarrageCount(
+                  livingAttacker,
+                  preSnap?.kind,
+                  explicitBarrageCount,
                 );
-                for (let s = 0; s < sparksPerImpact; s += 1) {
-                  const sFrac = s / (sparksPerImpact - 1);
-                  const ang =
-                    -Math.PI * 0.85 +
-                    sFrac * (Math.PI * 0.7) +
-                    (this.nextVisualRand() - 0.5) * 0.18;
-                  const spd = 90 + this.nextVisualRand() * 110;
-                  this.spawnParticle(
+                const impactSpanX = barrageCount > 3 ? 52 : 36;
+                const sparksPerImpact = barrageCount >= 5 ? 3 : 4;
+                const barrageHitRingBright = this.acquireHitImpactRingBright(ev.tick);
+                const barrageHitSparkBright = this.acquireSparkBright(ev.tick);
+                let barrageHitActiveCombat = this.countActiveCombatParticles();
+                for (let idx = 0; idx < barrageCount; idx += 1) {
+                  const lane = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
+                  const bx = clamp(hitX + lane * impactSpanX, roadMinX, roadMaxX);
+                  const isCenter = Math.abs(lane) < 0.01;
+                  this.spawnImpactRing(
                     bx,
-                    hitY - 2,
-                    Math.cos(ang) * spd,
-                    Math.sin(ang) * spd,
-                    2.6 + this.nextVisualRand() * 1.6,
-                    transientFlashVisible ? (s % 2 === 0 ? 0xfbbf24 : 0xfb923c) : 0xd99226,
-                    160 + this.nextVisualRand() * 100,
-                    'spark',
-                    false,
-                    barrageHitSparkBright,
+                    hitY,
+                    10,
+                    44,
+                    transientFlashVisible ? (isCenter ? 0xf87171 : 0xfb923c) : 0xd99226,
+                    200,
+                    0.86,
+                    barrageHitRingBright,
                     0,
-                    3,
-                    barrageHitActiveCombat,
+                    true,
                   );
-                  barrageHitActiveCombat += this.lastSpawnCombatDelta;
+                  for (let s = 0; s < sparksPerImpact; s += 1) {
+                    const sFrac = s / (sparksPerImpact - 1);
+                    const ang =
+                      -Math.PI * 0.85 +
+                      sFrac * (Math.PI * 0.7) +
+                      (this.nextVisualRand() - 0.5) * 0.18;
+                    const spd = 90 + this.nextVisualRand() * 110;
+                    this.spawnParticle(
+                      bx,
+                      hitY - 2,
+                      Math.cos(ang) * spd,
+                      Math.sin(ang) * spd,
+                      2.6 + this.nextVisualRand() * 1.6,
+                      transientFlashVisible ? (s % 2 === 0 ? 0xfbbf24 : 0xfb923c) : 0xd99226,
+                      160 + this.nextVisualRand() * 100,
+                      'spark',
+                      false,
+                      barrageHitSparkBright,
+                      0,
+                      3,
+                      barrageHitActiveCombat,
+                    );
+                    barrageHitActiveCombat += this.lastSpawnCombatDelta;
+                  }
                 }
               }
             }
@@ -30156,6 +30377,7 @@ export class AshtideScene extends Phaser.Scene {
             const dropletColor = isHeatHex ? 0xfb923c : 0xa3e635;
             let dropletActiveCombat = this.countActiveCombatParticles();
             const canSpawnDroplet =
+              this.isValidWorldFxCoord(ev.sourceX, ev.sourceY + 8) &&
               selectCombatParticleSlot(
                 this.particles,
                 this.particleCursor,
@@ -30807,89 +31029,100 @@ export class AshtideScene extends Phaser.Scene {
                 }
               } else {
                 this.considerShake('boss_ability', Math.PI / 2);
-                const heatFlareRingBright = this.acquireHitImpactRingBright(ev.tick);
-                this.spawnImpactRing(
-                  ev.x,
-                  ev.y,
-                  22,
-                  115,
-                  lerpColor(0xb8864b, 0xf97316, bossFxFi),
-                  220,
-                  0.72,
-                  heatFlareRingBright,
-                  0xf97316,
-                  true,
+                const hasValidHeatFlareCoord = this.isValidWorldFxCoord(ev.x, ev.y);
+                const hasValidTurretCoord = this.isValidWorldFxCoord(
+                  this.sim.turret.x,
+                  this.sim.turret.y,
                 );
-                if (this.sim.turret.overheated) {
+                if (hasValidHeatFlareCoord) {
+                  const heatFlareRingBright = this.acquireHitImpactRingBright(ev.tick);
                   this.spawnImpactRing(
-                    this.sim.turret.x,
-                    this.sim.turret.y,
-                    16,
-                    58,
-                    lerpColor(0xb8864b, 0xef4444, bossFxFi),
-                    200,
+                    ev.x,
+                    ev.y,
+                    22,
+                    115,
+                    lerpColor(0xb8864b, 0xf97316, bossFxFi),
+                    220,
                     0.72,
                     heatFlareRingBright,
-                    0xef4444,
+                    0xf97316,
                     true,
                   );
-                } else {
-                  // Disciplined cooling payoff: absorbed heat_flare without overheating -> cool-cyan relief ring, 6 upward relief-vent sparks, and cool vent SFX
-                  const reliefCyan = lerpColor(0x5ea3cc, 0x7dd3fc, bossFxFi);
-                  const reliefVentSparkBright = this.acquireSparkBright(ev.tick);
-                  this.spawnImpactRing(
-                    this.sim.turret.x,
-                    this.sim.turret.y,
-                    14,
-                    54,
-                    reliefCyan,
-                    210,
-                    0.84,
-                    heatFlareRingBright,
-                    0x7dd3fc,
-                    true,
-                  );
-                  let reliefVentActiveCombat = this.countActiveCombatParticles();
-                  for (let s = 0; s < 6; s += 1) {
-                    const ang =
-                      -Math.PI * 0.82 +
-                      (s / 5) * (Math.PI * 0.64) +
-                      (this.nextVisualRand() - 0.5) * 0.12;
-                    const spd = 75 + this.nextVisualRand() * 75;
-                    this.spawnParticle(
-                      this.sim.turret.x,
-                      this.sim.turret.y - 10,
-                      Math.cos(ang) * spd,
-                      Math.sin(ang) * spd,
-                      2.2 + this.nextVisualRand() * 1.2,
-                      reliefCyan,
-                      180 + this.nextVisualRand() * 80,
-                      'spark',
-                      false,
-                      reliefVentSparkBright,
-                      0x7dd3fc,
-                      3,
-                      reliefVentActiveCombat,
-                    );
-                    reliefVentActiveCombat += this.lastSpawnCombatDelta;
+                  if (this.sim.turret.overheated) {
+                    if (hasValidTurretCoord) {
+                      this.spawnImpactRing(
+                        this.sim.turret.x,
+                        this.sim.turret.y,
+                        16,
+                        58,
+                        lerpColor(0xb8864b, 0xef4444, bossFxFi),
+                        200,
+                        0.72,
+                        heatFlareRingBright,
+                        0xef4444,
+                        true,
+                      );
+                    }
+                  } else {
+                    // Disciplined cooling payoff: absorbed heat_flare without overheating -> cool-cyan relief ring, 6 upward relief-vent sparks, and cool vent SFX
+                    if (hasValidTurretCoord) {
+                      const reliefCyan = lerpColor(0x5ea3cc, 0x7dd3fc, bossFxFi);
+                      const reliefVentSparkBright = this.acquireSparkBright(ev.tick);
+                      this.spawnImpactRing(
+                        this.sim.turret.x,
+                        this.sim.turret.y,
+                        14,
+                        54,
+                        reliefCyan,
+                        210,
+                        0.84,
+                        heatFlareRingBright,
+                        0x7dd3fc,
+                        true,
+                      );
+                      let reliefVentActiveCombat = this.countActiveCombatParticles();
+                      for (let s = 0; s < 6; s += 1) {
+                        const ang =
+                          -Math.PI * 0.82 +
+                          (s / 5) * (Math.PI * 0.64) +
+                          (this.nextVisualRand() - 0.5) * 0.12;
+                        const spd = 75 + this.nextVisualRand() * 75;
+                        this.spawnParticle(
+                          this.sim.turret.x,
+                          this.sim.turret.y - 10,
+                          Math.cos(ang) * spd,
+                          Math.sin(ang) * spd,
+                          2.2 + this.nextVisualRand() * 1.2,
+                          reliefCyan,
+                          180 + this.nextVisualRand() * 80,
+                          'spark',
+                          false,
+                          reliefVentSparkBright,
+                          0x7dd3fc,
+                          3,
+                          reliefVentActiveCombat,
+                        );
+                        reliefVentActiveCombat += this.lastSpawnCombatDelta;
+                      }
+                    }
+                    this.soundEngine.playHeatVent(false);
                   }
-                  this.soundEngine.playHeatVent(false);
+                  // Full-highway downward thermal pressure sweep from Boss to defense line ([R11-6], [R135-1]);
+                  // share heatFlareRingBright so the full-highway curtain strictly honors the 340ms cross-pool anti-strobe lock.
+                  const sweepStartY = clamp(
+                    ev.y,
+                    TOP_ENGAGE_Y,
+                    Math.max(TOP_ENGAGE_Y + 4, this.sim.world.defenseLineY - 12),
+                  );
+                  this.spawnBlastBand(
+                    this.sim.world.roadLeft,
+                    this.sim.world.roadRight,
+                    sweepStartY,
+                    this.sim.world.defenseLineY,
+                    340,
+                    heatFlareRingBright,
+                  );
                 }
-                // Full-highway downward thermal pressure sweep from Boss to defense line ([R11-6], [R135-1]);
-                // share heatFlareRingBright so the full-highway curtain strictly honors the 340ms cross-pool anti-strobe lock.
-                const sweepStartY = clamp(
-                  ev.y,
-                  TOP_ENGAGE_Y,
-                  Math.max(TOP_ENGAGE_Y + 4, this.sim.world.defenseLineY - 12),
-                );
-                this.spawnBlastBand(
-                  this.sim.world.roadLeft,
-                  this.sim.world.roadRight,
-                  sweepStartY,
-                  this.sim.world.defenseLineY,
-                  340,
-                  heatFlareRingBright,
-                );
               }
             } else if (ev.abilityKind === 'lunge_surge') {
               this.considerShake('boss_ability', Math.PI / 2);
@@ -31373,7 +31606,12 @@ export class AshtideScene extends Phaser.Scene {
                 preStep !== undefined
                   ? Math.max(0, preStep.y - ev.y)
                   : Math.max(0, livingBoss?.chargeInterruptPushbackPx ?? 0);
-              if (pushbackPx >= 12) {
+              if (
+                hasValidChargeIntCoord &&
+                Number.isFinite(pushbackPx) &&
+                pushbackPx >= 12 &&
+                pushbackPx <= 1e4
+              ) {
                 const bossR = livingBoss?.radius ?? preStep?.radius ?? 46;
                 const dragOriginY = Math.min(DEFENSE_LINE_Y - 10, ev.y + pushbackPx);
                 let bossPhaseChangedThisTick = false;
@@ -31426,6 +31664,7 @@ export class AshtideScene extends Phaser.Scene {
                   chargeIntActiveCombat += this.lastSpawnCombatDelta;
                 }
               } else if (
+                hasValidChargeIntCoord &&
                 !shieldBackfired &&
                 !isBarrageInterrupt &&
                 ((preStep !== undefined && preStep.telegraphKind === 'lunge_surge') ||
@@ -31737,8 +31976,8 @@ export class AshtideScene extends Phaser.Scene {
           if (ev.arcSource === 'shred_resonance') {
             if (
               this.shredResonanceFxPool.length === 0 ||
-              !Number.isFinite(ev.fromX) || !Number.isFinite(ev.fromY) ||
-              !Number.isFinite(ev.toX) || !Number.isFinite(ev.toY) ||
+              !this.isValidWorldFxCoord(ev.fromX, ev.fromY) ||
+              !this.isValidWorldFxCoord(ev.toX, ev.toY) ||
               Math.hypot(ev.toX - ev.fromX, ev.toY - ev.fromY) <= 1e-3 ||
               (ev.shredRatio !== undefined && !Number.isFinite(ev.shredRatio))
             ) break;
@@ -31747,11 +31986,17 @@ export class AshtideScene extends Phaser.Scene {
             this.spawnShredResonanceFx(ev.fromX, ev.fromY, ev.toX, ev.toY, ev.shredRatio ?? 0.4, ev.tick, shredBright);
             break;
           }
+          if (
+            this.arcChainFxPool.length === 0 ||
+            !this.isValidWorldFxCoord(ev.fromX, ev.fromY) ||
+            !this.isValidWorldFxCoord(ev.toX, ev.toY)
+          ) break;
           const arcBright = this.resolveArcChainBright(ev.tick);
           this.spawnArcChainFx(ev.fromX, ev.fromY, ev.toX, ev.toY, ev.viaPylon, ev.tick, arcBright, ev.arcSource === 'storm_pylon');
           break;
         }
         case 'guardrail_bounce': {
+          if (this.bankshotSparkFxPool.length === 0 || !this.isValidWorldFxCoord(ev.x, ev.y)) break;
           const bankshotBright = this.acquireExpansionBright(
             this.bankshotBrightCooldownMs,
             ev.tick,
@@ -31764,6 +32009,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'overkill_blast': {
+          if (this.overkillRingFxPool.length === 0 || !this.isValidWorldFxCoord(ev.x, ev.y)) break;
           const overkillBright = this.acquireExpansionBright(
             this.overkillBrightCooldownMs,
             ev.tick,
@@ -31776,6 +32022,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'ember_detonate': {
+          if (this.emberBurstFxPool.length === 0 || !this.isValidWorldFxCoord(ev.x, ev.y)) break;
           const emberBright = this.acquireExpansionBright(
             this.emberBurstBrightCooldownMs,
             ev.tick,
@@ -31804,6 +32051,12 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'quench_cone': {
+          if (
+            this.quenchConeFxPool.length === 0 ||
+            !this.isValidWorldFxCoord(ev.x, ev.y) ||
+            !Number.isFinite(ev.angle) ||
+            Math.abs(ev.angle) > 1e6
+          ) break;
           const quenchBright = this.acquireExpansionBright(
             this.quenchConeBrightCooldownMs,
             ev.tick,
@@ -31824,6 +32077,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'fuel_air_blast': {
+          if (this.fuelAirFxPool.length === 0 || !this.isValidWorldFxCoord(ev.x, ev.y)) break;
           const fuelAirBright = this.acquireExpansionBright(
             this.fuelAirBrightCooldownMs,
             ev.tick,
@@ -31836,6 +32090,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'bulwark_slam': {
+          if (this.bulwarkSlamFxPool.length === 0 || !this.isValidWorldFxCoord(ev.x, ev.y)) break;
           const bulwarkBright = this.acquireExpansionBright(
             this.bulwarkSlamBrightCooldownMs,
             ev.tick,
@@ -31848,6 +32103,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'furnace_blast': {
+          if (this.furnaceBlastFxPool.length === 0 || !this.isValidWorldFxCoord(ev.x, ev.y)) break;
           const furnaceBright = this.acquireBatch2bBurstBright(
             this.furnaceBlastBrightCooldownMs,
             ev.tick,
@@ -31859,6 +32115,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'resonance_crater': {
+          if (this.resonanceCraterFxPool.length === 0 || !this.isValidWorldFxCoord(ev.x, ev.y)) break;
           const craterBright = this.acquireBatch2bBurstBright(
             this.resonanceCraterBrightCooldownMs,
             ev.tick,
@@ -31870,6 +32127,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'capacitor_strike': {
+          if (this.capacitorStrikeFxPool.length === 0 || !this.isValidWorldFxCoord(ev.x, ev.y)) break;
           const capBright = this.acquireBatch2bBurstBright(
             this.capacitorStrikeBrightCooldownMs,
             ev.tick,
@@ -31881,6 +32139,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'slag_mine_detonate': {
+          if (this.slagMineBlastFxPool.length === 0 || !this.isValidWorldFxCoord(ev.x, ev.y)) break;
           const slagBright = this.acquireBatch2bBurstBright(
             this.slagMineBlastBrightCooldownMs,
             ev.tick,
@@ -31892,14 +32151,14 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'cinderlet_detonate': {
-          if (this.cinderletDetonateFxPool.length === 0 || !Number.isFinite(ev.x) || !Number.isFinite(ev.y)) break;
+          if (this.cinderletDetonateFxPool.length === 0 || !this.isValidWorldFxCoord(ev.x, ev.y)) break;
           const cinderBright = this.acquireExpansionBright(this.cinderletDetonateBrightCooldownMs, ev.tick, EXPANSION_OWNER_CINDERLET_DETONATE);
           if (cinderBright) this.cinderletDetonateBrightCooldownMs = BATCH3A_BRIGHT_COOLDOWN_MS;
           this.spawnCinderletDetonateFx(ev.x, ev.y, ev.radiusPx, ev.tick, cinderBright);
           break;
         }
         case 'trench_spike': {
-          if (!Number.isFinite(ev.hitCount) || ev.hitCount <= 0 || this.trenchSpikeFxPool.length === 0 || !Number.isFinite(ev.x) || !Number.isFinite(ev.y)) break;
+          if (!Number.isFinite(ev.hitCount) || ev.hitCount <= 0 || this.trenchSpikeFxPool.length === 0 || !this.isValidWorldFxCoord(ev.x, ev.y)) break;
           const spikeBright = this.acquireExpansionBright(this.trenchSpikeBrightCooldownMs, ev.tick, EXPANSION_OWNER_TRENCH_SPIKE);
           if (spikeBright) this.trenchSpikeBrightCooldownMs = BATCH3A_BRIGHT_COOLDOWN_MS;
           this.spawnTrenchSpikeFx(ev.x, ev.y, ev.radiusPx, spikeBright);
@@ -31912,7 +32171,7 @@ export class AshtideScene extends Phaser.Scene {
         case 'slag_contagion': {
           if (
             this.slagContagionFxPool.length === 0 ||
-            !Number.isFinite(ev.x) || !Number.isFinite(ev.y) ||
+            !this.isValidWorldFxCoord(ev.x, ev.y) ||
             !Number.isFinite(ev.targetCount) || Math.floor(ev.targetCount) <= 0
           ) break;
           const contagionBright = this.acquireExpansionBright(this.slagContagionBrightCooldownMs, ev.tick, EXPANSION_OWNER_SLAG_CONTAGION);
@@ -31928,7 +32187,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'volatile_ashfall_blast': {
-          if (this.volatileAshfallFxPool.length === 0 || !Number.isFinite(ev.x) || !Number.isFinite(ev.y)) break;
+          if (this.volatileAshfallFxPool.length === 0 || !this.isValidWorldFxCoord(ev.x, ev.y)) break;
           const ashfallBright = this.acquireExpansionBright(this.volatileAshfallBrightCooldownMs, ev.tick, EXPANSION_OWNER_VOLATILE_ASHFALL);
           if (ashfallBright) this.volatileAshfallBrightCooldownMs = BATCH4B_BRIGHT_COOLDOWN_MS;
           this.spawnVolatileAshfallBlastFx(ev.x, ev.y, ev.radiusPx, ev.hitTurret === true, ev.tick, ashfallBright);
@@ -31949,7 +32208,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'gravity_barricade_blast': {
-          if (this.gravityBarricadeBlastFxPool.length === 0 || !Number.isFinite(ev.x) || !Number.isFinite(ev.y)) break;
+          if (this.gravityBarricadeBlastFxPool.length === 0 || !this.isValidWorldFxCoord(ev.x, ev.y)) break;
           const barBright = this.acquireExpansionBright(this.gravityBarricadeBrightCooldownMs, ev.tick, EXPANSION_OWNER_GRAVITY_BARRICADE);
           if (barBright) this.gravityBarricadeBrightCooldownMs = BATCH4B_BRIGHT_COOLDOWN_MS;
           this.spawnGravityBarricadeBlastFx(ev.x, ev.y, ev.radiusPx, ev.side, ev.tick, barBright);
@@ -31973,14 +32232,19 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'shatter_breach_cone': {
-          if (this.shatterBreachFxPool.length === 0 || !Number.isFinite(ev.x) || !Number.isFinite(ev.y) || !Number.isFinite(ev.dirAngle)) break;
+          if (
+            this.shatterBreachFxPool.length === 0 ||
+            !this.isValidWorldFxCoord(ev.x, ev.y) ||
+            !Number.isFinite(ev.dirAngle) ||
+            Math.abs(ev.dirAngle) > 1e6
+          ) break;
           const breachBright = this.acquireExpansionBright(this.shatterBreachBrightCooldownMs, ev.tick, EXPANSION_OWNER_SHATTER_BREACH);
           if (breachBright) this.shatterBreachBrightCooldownMs = BATCH4A_BRIGHT_COOLDOWN_MS;
           this.spawnShatterBreachConeFx(ev.x, ev.y, ev.dirAngle, ev.lengthPx, ev.halfAngleRad, ev.tick, breachBright);
           break;
         }
         case 'filament_spawn': {
-          if (this.filamentSpawnFxPool.length === 0 || !Number.isFinite(ev.x1) || !Number.isFinite(ev.y1) || !Number.isFinite(ev.x2) || !Number.isFinite(ev.y2)) break;
+          if (this.filamentSpawnFxPool.length === 0 || !this.isValidWorldFxCoord(ev.x1, ev.y1) || !this.isValidWorldFxCoord(ev.x2, ev.y2)) break;
           const filBright = this.acquireExpansionBright(this.filamentSpawnBrightCooldownMs, ev.tick, EXPANSION_OWNER_FILAMENT);
           if (filBright) this.filamentSpawnBrightCooldownMs = BATCH4A_BRIGHT_COOLDOWN_MS;
           this.spawnFilamentSpawnFx(ev.x1, ev.y1, ev.x2, ev.y2, filBright);
@@ -32462,29 +32726,66 @@ export class AshtideScene extends Phaser.Scene {
 
   private countThrottledExpansionPoolFx(): number {
     let total =
-      countThrottledFxPool(this.overkillRingFxPool) +
-      countThrottledFxPool(this.emberBurstFxPool) +
-      countThrottledFxPool(this.bankshotSparkFxPool) +
-      countThrottledFxPool(this.arcChainFxPool) +
-      countThrottledFxPool(this.fuelAirFxPool) +
-      countThrottledFxPool(this.furnaceBlastFxPool) +
-      countThrottledFxPool(this.resonanceCraterFxPool) +
-      countThrottledFxPool(this.capacitorStrikeFxPool) +
-      countThrottledFxPool(this.slagMineBlastFxPool) +
-      countThrottledFxPool(this.quenchConeFxPool) +
-      countThrottledFxPool(this.bulwarkSlamFxPool);
+      countThrottledPointPool(this.overkillRingFxPool) +
+      countThrottledPointPool(this.emberBurstFxPool) +
+      countThrottledPointPool(this.bankshotSparkFxPool) +
+      countThrottledFromToPool(this.arcChainFxPool) +
+      countThrottledPointRadiusPool(this.fuelAirFxPool) +
+      countThrottledPointRadiusPool(this.furnaceBlastFxPool) +
+      countThrottledPointRadiusPool(this.resonanceCraterFxPool) +
+      countThrottledPointPool(this.capacitorStrikeFxPool) +
+      countThrottledPointRadiusPool(this.slagMineBlastFxPool) +
+      countThrottledPointRadiusPool(this.bulwarkSlamFxPool);
+    for (let i = 0; i < this.quenchConeFxPool.length; i += 1) {
+      const e = this.quenchConeFxPool[i]!;
+      if (
+        isThrottledExpansionSlot(e) &&
+        isFiniteFxCoord(e.x) &&
+        isFiniteFxCoord(e.y) &&
+        isFiniteFxCoord(e.angle) &&
+        isFiniteFxRadius(e.rangePx) &&
+        isFiniteFxCoord(e.halfAngleRad) &&
+        e.halfAngleRad > 0
+      ) {
+        total += 1;
+      }
+    }
     if (this.sim.phase === 'combat' && !this.armoryOpen) {
       total +=
-        countThrottledFxPool(this.terminalExecutionFxPool) +
-        countThrottledFxPool(this.cinderletDetonateFxPool) +
-        countThrottledFxPool(this.trenchSpikeFxPool) +
-        countThrottledFxPool(this.slagContagionFxPool) +
-        countThrottledFxPool(this.shredResonanceFxPool) +
-        countThrottledFxPool(this.emergencyBulkheadFxPool, false) +
-        countThrottledFxPool(this.volatileAshfallFxPool) +
-        countThrottledFxPool(this.gravityBarricadeBlastFxPool) +
-        countThrottledFxPool(this.shatterBreachFxPool) +
-        countThrottledFxPool(this.filamentSpawnFxPool);
+        countThrottledPointRadiusPool(this.cinderletDetonateFxPool) +
+        countThrottledPointRadiusPool(this.trenchSpikeFxPool) +
+        countThrottledPointRadiusPool(this.slagContagionFxPool) +
+        countThrottledFromToPool(this.shredResonanceFxPool) +
+        countThrottledLifespanPool(this.emergencyBulkheadFxPool) +
+        countThrottledPointRadiusPool(this.volatileAshfallFxPool) +
+        countThrottledPointRadiusPool(this.gravityBarricadeBlastFxPool) +
+        countThrottledX1Y1Pool(this.filamentSpawnFxPool);
+      for (let i = 0; i < this.terminalExecutionFxPool.length; i += 1) {
+        const e = this.terminalExecutionFxPool[i]!;
+        if (
+          isThrottledExpansionSlot(e) &&
+          isFiniteFxCoord(e.x) &&
+          isFiniteFxCoord(e.y) &&
+          isFiniteFxCoord(e.angleRad) &&
+          isFiniteFxRadius(e.radiusPx)
+        ) {
+          total += 1;
+        }
+      }
+      for (let i = 0; i < this.shatterBreachFxPool.length; i += 1) {
+        const e = this.shatterBreachFxPool[i]!;
+        if (
+          isThrottledExpansionSlot(e) &&
+          isFiniteFxCoord(e.x) &&
+          isFiniteFxCoord(e.y) &&
+          isFiniteFxCoord(e.dirAngle) &&
+          isFiniteFxRadius(e.lengthPx) &&
+          Number.isFinite(e.halfAngleRad) &&
+          e.halfAngleRad > 0
+        ) {
+          total += 1;
+        }
+      }
     }
     if (
       isPosTimerMs(this.thermalShieldPulseMs) &&
@@ -32699,50 +33000,58 @@ export class AshtideScene extends Phaser.Scene {
         snappedCount += 1;
         lastSnapX = preSnap.x;
         lastSnapY = preSnap.y;
-        const snapBright = this.resolveArcChainBright(this.sim.tick);
-        this.spawnArcChainFx(
-          boss.x,
-          boss.y,
-          preSnap.x,
-          preSnap.y,
-          true,
-          this.sim.tick,
-          snapBright,
-        );
-        const snapRingBright = this.acquireHitImpactRingBright(this.sim.tick);
-        this.spawnImpactRing(
-          preSnap.x,
-          preSnap.y,
-          12,
-          54,
-          shatterColor,
-          210,
-          0.86,
-          snapRingBright,
-          0x7dd3fc,
-          true,
-        );
-        const snapShardBright = this.acquireSparkBright(this.sim.tick);
-        let snapActiveCombat = this.countActiveCombatParticles();
-        for (let s = 0; s < 6; s += 1) {
-          const ang = (s / 6) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.25;
-          const spd = 90 + this.nextVisualRand() * 120;
-          this.spawnParticle(
+        if (
+          this.arcChainFxPool.length > 0 &&
+          this.isValidWorldFxCoord(boss.x, boss.y) &&
+          this.isValidWorldFxCoord(preSnap.x, preSnap.y)
+        ) {
+          const snapBright = this.resolveArcChainBright(this.sim.tick);
+          this.spawnArcChainFx(
+            boss.x,
+            boss.y,
             preSnap.x,
             preSnap.y,
-            Math.cos(ang) * spd,
-            Math.sin(ang) * spd,
-            2.8 + this.nextVisualRand() * 1.6,
-            s % 2 === 0 ? shatterColor : shatterAltColor,
-            180 + this.nextVisualRand() * 100,
-            'shard',
             true,
-            snapShardBright,
-            0x7dd3fc,
-            3,
-            snapActiveCombat,
+            this.sim.tick,
+            snapBright,
           );
-          snapActiveCombat += this.lastSpawnCombatDelta;
+        }
+        if (this.isValidWorldFxCoord(preSnap.x, preSnap.y)) {
+          const snapRingBright = this.acquireHitImpactRingBright(this.sim.tick);
+          this.spawnImpactRing(
+            preSnap.x,
+            preSnap.y,
+            12,
+            54,
+            shatterColor,
+            210,
+            0.86,
+            snapRingBright,
+            0x7dd3fc,
+            true,
+          );
+          const snapShardBright = this.acquireSparkBright(this.sim.tick);
+          let snapActiveCombat = this.countActiveCombatParticles();
+          for (let s = 0; s < 6; s += 1) {
+            const ang = (s / 6) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.25;
+            const spd = 90 + this.nextVisualRand() * 120;
+            this.spawnParticle(
+              preSnap.x,
+              preSnap.y,
+              Math.cos(ang) * spd,
+              Math.sin(ang) * spd,
+              2.8 + this.nextVisualRand() * 1.6,
+              s % 2 === 0 ? shatterColor : shatterAltColor,
+              180 + this.nextVisualRand() * 100,
+              'shard',
+              true,
+              snapShardBright,
+              0x7dd3fc,
+              3,
+              snapActiveCombat,
+            );
+            snapActiveCombat += this.lastSpawnCombatDelta;
+          }
         }
       }
       if (snappedCount > 0 && nextCount > 0) {
@@ -32898,39 +33207,41 @@ export class AshtideScene extends Phaser.Scene {
     const cyanColor = lerpColor(0x5ea3cc, 0x7dd3fc, backlashFxFi);
     const amberColor = lerpColor(0xd99226, 0xfbbf24, backlashFxFi);
     const bossVisR = computeBossVisualRadius(boss.radius);
-    const backlashBright = !rmActive && this.acquireHitImpactRingBright(this.sim.tick);
-    this.spawnImpactRing(
-      boss.x,
-      boss.y,
-      bossVisR * 0.72,
-      Math.max(102, bossVisR * 2.3),
-      cyanColor,
-      240,
-      0.84 + 0.06 * backlashFxFi,
-      backlashBright,
-      0x7dd3fc,
-      true,
-    );
-    let backlashActiveCombat = this.countActiveCombatParticles();
-    for (let s = 0; s < 6; s += 1) {
-      const ang = (s / 6) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.22;
-      const spd = 115 + this.nextVisualRand() * 125;
-      this.spawnParticle(
+    if (this.isValidWorldFxCoord(boss.x, boss.y)) {
+      const backlashBright = !rmActive && this.acquireHitImpactRingBright(this.sim.tick);
+      this.spawnImpactRing(
         boss.x,
         boss.y,
-        Math.cos(ang) * spd,
-        Math.sin(ang) * spd,
-        3.0 + this.nextVisualRand() * 1.6,
-        s % 2 === 0 ? cyanColor : amberColor,
-        190 + this.nextVisualRand() * 95,
-        'shard',
-        true,
+        bossVisR * 0.72,
+        Math.max(102, bossVisR * 2.3),
+        cyanColor,
+        240,
+        0.84 + 0.06 * backlashFxFi,
         backlashBright,
-        s % 2 === 0 ? 0x7dd3fc : 0xfbbf24,
-        3,
-        backlashActiveCombat,
+        0x7dd3fc,
+        true,
       );
-      backlashActiveCombat += this.lastSpawnCombatDelta;
+      let backlashActiveCombat = this.countActiveCombatParticles();
+      for (let s = 0; s < 6; s += 1) {
+        const ang = (s / 6) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.22;
+        const spd = 115 + this.nextVisualRand() * 125;
+        this.spawnParticle(
+          boss.x,
+          boss.y,
+          Math.cos(ang) * spd,
+          Math.sin(ang) * spd,
+          3.0 + this.nextVisualRand() * 1.6,
+          s % 2 === 0 ? cyanColor : amberColor,
+          190 + this.nextVisualRand() * 95,
+          'shard',
+          true,
+          backlashBright,
+          s % 2 === 0 ? 0x7dd3fc : 0xfbbf24,
+          3,
+          backlashActiveCombat,
+        );
+        backlashActiveCombat += this.lastSpawnCombatDelta;
+      }
     }
     this.considerCustomShake(2.0, Math.PI / 2, 100);
     if (backlashShieldDrop > 0) {
@@ -38906,7 +39217,7 @@ export class AshtideScene extends Phaser.Scene {
     // Batch 2B ground overlays (#30 vacuum slipstream lanes & #38 live resonance anchor reticle)
     let hasActiveBulkheadPoolFx = false;
     for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) {
-      if (this.emergencyBulkheadFxPool[i]!.active) { hasActiveBulkheadPoolFx = true; break; }
+      if (isLiveExpansionFxEntry(this.emergencyBulkheadFxPool[i]!)) { hasActiveBulkheadPoolFx = true; break; }
     }
     const steadyBulkheadActive =
       !hasActiveBulkheadPoolFx && this.sim.phase === 'combat' && !this.armoryOpen &&
@@ -42622,11 +42933,30 @@ export class AshtideScene extends Phaser.Scene {
           }
         } else {
           const steamRadius = p.size * (1 + lifeT * 1.7);
+          if (!Number.isFinite(steamRadius) || steamRadius <= 0 || steamRadius > 1e4) {
+            continue;
+          }
           const steamInnerRadiusScale = 0.6 + 0.04 * combatTransientFi;
-          applyFillStyleCached(fx, steamOuterColor, steamOuterAlpha, particleBatch);
-          fillPolyDisk(fx, p.x, p.y, steamRadius, 16);
-          applyFillStyleCached(fx, steamInnerColor, steamInnerAlpha, particleBatch);
-          fillPolyDisk(fx, p.x, p.y - steamRadius * 0.1, steamRadius * steamInnerRadiusScale, 12);
+          if (
+            p.x + steamRadius > WORLD_PROJECTILE_CLIP_BOUNDS.minX &&
+            p.x - steamRadius < WORLD_PROJECTILE_CLIP_BOUNDS.maxX &&
+            p.y + steamRadius > WORLD_PROJECTILE_CLIP_BOUNDS.minY &&
+            p.y - steamRadius < WORLD_PROJECTILE_CLIP_BOUNDS.maxY
+          ) {
+            applyFillStyleCached(fx, steamOuterColor, steamOuterAlpha, particleBatch);
+            fillPolyDisk(fx, p.x, p.y, steamRadius, 16, WORLD_PROJECTILE_CLIP_BOUNDS);
+          }
+          const innerY = p.y - steamRadius * 0.1;
+          const innerR = steamRadius * steamInnerRadiusScale;
+          if (
+            p.x + innerR > WORLD_PROJECTILE_CLIP_BOUNDS.minX &&
+            p.x - innerR < WORLD_PROJECTILE_CLIP_BOUNDS.maxX &&
+            innerY + innerR > WORLD_PROJECTILE_CLIP_BOUNDS.minY &&
+            innerY - innerR < WORLD_PROJECTILE_CLIP_BOUNDS.maxY
+          ) {
+            applyFillStyleCached(fx, steamInnerColor, steamInnerAlpha, particleBatch);
+            fillPolyDisk(fx, p.x, innerY, innerR, 12, WORLD_PROJECTILE_CLIP_BOUNDS);
+          }
         }
       } else {
         if (!Number.isFinite(p.rotation)) {
@@ -54107,6 +54437,17 @@ export class AshtideScene extends Phaser.Scene {
         WORLD_PROJECTILE_CLIP_BOUNDS,
         turretFi,
       );
+      drawTurretOffspringCritPrimeCue(
+        g,
+        turret.x,
+        turret.y,
+        this.sim.cardMods,
+        safeTurretTimeMs,
+        reducedMotion,
+        WORLD_PROJECTILE_CLIP_BOUNDS,
+        turretFi,
+        this.sim.expansionMods,
+      );
     }
 
     // [M5-3] Overheat recovery pneumatic unlock FX foreground (Plan-A dark backing hoisted to unified Pass-1 / worldGfx end;
@@ -55965,12 +56306,8 @@ export class AshtideScene extends Phaser.Scene {
     targetY: number,
   ): boolean {
     if (
-      !Number.isFinite(startX) ||
-      !Number.isFinite(startY) ||
-      !Number.isFinite(targetX) ||
-      !Number.isFinite(targetY) ||
-      !Number.isFinite(targetX - startX) ||
-      !Number.isFinite(targetY - startY)
+      !this.isValidWorldFxCoord(startX, startY) ||
+      !this.isValidWorldFxCoord(targetX, targetY)
     ) {
       return false;
     }
@@ -56018,8 +56355,15 @@ export class AshtideScene extends Phaser.Scene {
         if (!candidate.active || candidate.bright !== false) {
           continue;
         }
+        if (!isLiveElapsedFxTiming(candidate.active, candidate.elapsedMs, candidate.durationMs)) {
+          candidate.active = false;
+          candidate.elapsedMs = 0;
+          candidate.impactBrightEvaluated = false;
+          candidate.impactBright = false;
+          continue;
+        }
         activeThrottled += 1;
-        const remainingMs = Math.max(0, candidate.durationMs - candidate.elapsedMs);
+        const remainingMs = candidate.durationMs - candidate.elapsedMs;
         const prevOldest = oldestThrottledIdx >= 0 ? slots[oldestThrottledIdx]! : null;
         if (
           prevOldest === null ||
@@ -56039,7 +56383,8 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (slotIdx < 0) {
       for (let i = 0; i < slots.length; i += 1) {
-        if (!slots[i]!.active) {
+        const candidate = slots[i]!;
+        if (!isLiveElapsedFxTiming(candidate.active, candidate.elapsedMs, candidate.durationMs)) {
           slotIdx = i;
           break;
         }
@@ -56177,7 +56522,7 @@ export class AshtideScene extends Phaser.Scene {
       typeof this.isReducedMotionActive === 'function' && this.isReducedMotionActive();
     const effFlash =
       flashVisible === true && !reducedMotion ? this.resolveSafeFlashIntensity() : 0;
-    const envelopeExp = effFlash > 0 ? 1.15 : 1.35;
+    const envelopeExp = 1.35 - 0.2 * effFlash;
     const boltColor = effFlash > 0 ? lerpColor(0xd99226, 0xfb923c, effFlash) : 0xd99226;
     const aegisRingColor = effFlash > 0 ? lerpColor(0x67b8de, 0x7dd3fc, effFlash) : 0x67b8de;
     const travelMs = 190;

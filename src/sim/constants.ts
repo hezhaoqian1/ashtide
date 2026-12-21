@@ -303,6 +303,7 @@ export const MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT = 1.65;
 export const MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS = 0.4;
 export const MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT = 2.25;
 export const MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS = 0.3;
+export const MIN_COLD_BORE_GEARSHIFT_HEAT_MULT = 0.85;
 
 /**
  * Computes the exclusive heat floor (in raw heat units) strictly above `#07 cold_bore_burst`'s

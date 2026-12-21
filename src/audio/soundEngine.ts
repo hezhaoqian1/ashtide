@@ -482,7 +482,14 @@ interface PooledVoiceRecord {
 function isActiveVoiceTimePoisoned(handle: PooledVoiceRecord): boolean {
   const start = handle.startedAtSec;
   const exp = handle.expiresAtSec;
-  return !isFiniteNum(start) || start < 0 || !isFiniteNum(exp) || exp < start;
+  return (
+    !isFiniteNum(start) ||
+    start < 0 ||
+    start > MAX_SAFE_AUDIO_TIME_SEC ||
+    !isFiniteNum(exp) ||
+    exp < start ||
+    exp > MAX_SAFE_SCHEDULE_TIME_SEC
+  );
 }
 
 function isFadingVoiceTimePoisoned(handle: PooledVoiceRecord): boolean {
@@ -492,10 +499,13 @@ function isFadingVoiceTimePoisoned(handle: PooledVoiceRecord): boolean {
   return (
     !isFiniteNum(fadeStart) ||
     fadeStart < 0 ||
+    fadeStart > MAX_SAFE_AUDIO_TIME_SEC ||
     !isFiniteNum(exp) ||
     exp < fadeStart ||
+    exp > MAX_SAFE_SCHEDULE_TIME_SEC ||
     !isFiniteNum(start) ||
     start < 0 ||
+    start > MAX_SAFE_AUDIO_TIME_SEC ||
     exp < start
   );
 }
@@ -6296,6 +6306,29 @@ export class ProceduralSoundEngine {
     // Compact hot-ash puff (+8ms pink bandpass)
     putNoise(s, 1, N_PINK, 0.155 * durScale, 0.002, 0.125 * gainScale, F_BP, 1280 + hitNorm * 260, 290, 1.3, pitch, 0.008);
 
+    const clusterHits = Math.trunc(clampedHits);
+    if (clusterHits >= 4) {
+      const clusterNorm = (clusterHits - 4) / 2;
+      // Staggered (+24ms) pyro-cinder crystal harmonic bell for large clusters (4..6+)
+      putFilteredTone(
+        s,
+        3,
+        T_TRI,
+        1940 + clusterNorm * 340,
+        1340 + clusterNorm * 240,
+        (0.112 + clusterNorm * 0.018) * durScale,
+        0.001,
+        (0.068 + clusterNorm * 0.024) * gainScale,
+        F_BP,
+        2260 + clusterNorm * 380,
+        1520 + clusterNorm * 260,
+        4.8 + clusterNorm * 0.9,
+        pitch,
+        0.024,
+      );
+      return this.renderVoice(s.t[4], s.n[2], slot);
+    }
+
     return this.renderVoice(s.t[3], s.n[2], slot);
   }
 
@@ -6322,6 +6355,29 @@ export class ProceduralSoundEngine {
     putNoise(s, 0, N_WHITE, 0.095 * durScale, 0.001, 0.125 * gainScale, F_BP, 2400 + hitNorm * 450, 4100 + hitNorm * 650, 3.4, pitch);
     // Trench-lip gravel/earth eject wash (+12ms pink lowpass)
     putNoise(s, 1, N_PINK, 0.175 * durScale, 0.002, 0.12 * gainScale, F_LP, 1050, 210, 1.3, pitch, 0.012);
+
+    const clusterHits = Math.trunc(clampedHits);
+    if (clusterHits >= 5) {
+      const clusterNorm = (clusterHits - 5) / 3;
+      // Staggered (+28ms) steel-spike impale anvil harmonic bell for large clusters (5..8+)
+      putFilteredTone(
+        s,
+        3,
+        T_TRI,
+        2320 + clusterNorm * 360,
+        1660 + clusterNorm * 260,
+        (0.125 + clusterNorm * 0.022) * durScale,
+        0.001,
+        (0.068 + clusterNorm * 0.024) * gainScale,
+        F_BP,
+        2620 + clusterNorm * 400,
+        1820 + clusterNorm * 280,
+        5.2 + clusterNorm * 0.9,
+        pitch,
+        0.028,
+      );
+      return this.renderVoice(s.t[4], s.n[2], slot);
+    }
 
     return this.renderVoice(s.t[3], s.n[2], slot);
   }
@@ -7096,6 +7152,30 @@ export class ProceduralSoundEngine {
       2.2,
       0.032,
     );
+
+    const clusterHits = Math.trunc(clampedHits);
+    if (clusterHits >= 5) {
+      const clusterNorm = (clusterHits - 5) / 5;
+      // Staggered (+28ms) crystalline shard harmonic bell resonance for large clusters (5..10)
+      this.setScratchTone(
+        3,
+        OSC_SHAPES[T_TRI]!,
+        (2760 + clusterNorm * 440) * pitch,
+        (1880 + clusterNorm * 320) * pitch,
+        (0.115 + clusterNorm * 0.022) * durScale,
+        0.001,
+        (0.068 + clusterNorm * 0.026) * gainScale,
+        0.028,
+      );
+      this.setScratchToneFilter(
+        3,
+        FLT_TYPES[F_BP]!,
+        (3150 + clusterNorm * 520) * pitch,
+        (2040 + clusterNorm * 340) * pitch,
+        5.4 + clusterNorm * 1.0,
+      );
+      return this.renderVoice(this.tonesViews[4], this.noisesViews[2], slot);
+    }
 
     return this.renderVoice(this.tonesViews[3], this.noisesViews[2], slot);
   }

@@ -30,20 +30,18 @@ function offStep (s, targetGe)
 {
     var ge = targetGe || s._g;
     s._g = null;
-    if (ge && ge.off) { try { ge.off(GameEvents.POST_STEP, s.postUpdate, s); } catch (_e) {} }
+    try { ge?.off?.(GameEvents.POST_STEP, s.postUpdate, s); } catch (_e) {}
 }
 
 function editCaptures (s, keycode, addMode)
 {
-    var list = (typeof keycode === 'string') ? keycode.split(',') : (Array.isArray(keycode) ? keycode : [ keycode ]);
     var c = s.captures;
-    for (var i = 0; i < list.length; i++)
+    for (var k of (typeof keycode === 'string' ? keycode.split(',') : Array.isArray(keycode) ? keycode : [ keycode ]))
     {
-        var k = list[i];
         var code = (typeof k === 'string') ? KeyCodes[k.trim().toUpperCase()] : k;
         var idx = c.indexOf(code);
-        if (addMode) { if (code !== undefined && idx === -1) c.push(code); }
-        else if (idx !== -1) { c.splice(idx, 1); }
+        if (addMode) { if (code !== undefined && idx < 0) c.push(code); }
+        else if (idx >= 0) { c.splice(idx, 1); }
     }
     s.preventDefault = c.length > 0;
 }
@@ -68,12 +66,12 @@ var KeyboardManager = new Class({
             this,
             (s, c) => {
                 s.enabled = c.inputKeyboard;
-                s.target = c.inputKeyboardEventTarget || (typeof window !== 'undefined' ? window : null);
+                s.target = c.inputKeyboardEventTarget || globalThis.window || null;
                 s.addCapture(c.inputKeyboardCapture ?? []);
                 if (s.enabled && s.target) s.startListeners();
                 if (dom.dead(s) || !s.manager) return;
-                var ge = s.manager.game && s.manager.game.events;
-                if (ge && ge.on)
+                var ge = s.manager.game?.events;
+                if (ge?.on)
                 {
                     s._g = ge;
                     ge.on(GameEvents.POST_STEP, s.postUpdate, s);
@@ -89,10 +87,11 @@ var KeyboardManager = new Class({
         var s = this;
         dom.start(s, (on) => {
             var fn = (e) => {
-                if (e.defaultPrevented || !s.enabled || !s.manager) return;
+                var mgr = s.manager;
+                if (e.defaultPrevented || !s.enabled || !mgr) return;
                 s.queue.push(e);
-                s.manager.events.emit(InputEvents.MANAGER_PROCESS);
-                if (s.preventDefault && !(e.altKey || e.ctrlKey || e.shiftKey || e.metaKey) && s.captures.indexOf(e.keyCode) > -1)
+                mgr.events.emit(InputEvents.MANAGER_PROCESS);
+                if (s.preventDefault && !(e.altKey || e.ctrlKey || e.shiftKey || e.metaKey) && s.captures.includes(e.keyCode))
                 {
                     e.preventDefault();
                 }
@@ -130,7 +129,7 @@ var KeyboardManager = new Class({
     destroy ()
     {
         var s = this;
-        var ge = s._g || (s.manager && s.manager.game && s.manager.game.events);
+        var ge = s._g || s.manager?.game?.events;
         dom.destroy(
             s,
             (g) => {

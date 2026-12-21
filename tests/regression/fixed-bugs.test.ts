@@ -75,6 +75,24 @@ import {
 } from '../../src/sim/index.ts';
 import { resolveEffectiveKnockbackResist } from '../../src/sim/constants.ts';
 import { getBossEngageY } from '../../src/sim/tide.ts';
+import {
+  buildBrowserHarnessScript,
+  type BrowserHarnessConfig,
+} from '../../tools/playtest/browser-harness.ts';
+import { buildPlaytestMetaStoragePayload } from '../../tools/playtest/meta-seed.ts';
+import {
+  computeHeapSummary,
+  computePercentiles,
+  evaluateDifficultyGate,
+  validateBossAndDeathContextIntegrity,
+  validateCoreSingleRunProvenance,
+} from '../../tools/playtest/stats.ts';
+import type {
+  HarnessResultPayload,
+  PlaytestRunReport,
+  TelemetryAsherSnapshot,
+  TelemetrySnapshot,
+} from '../../tools/playtest/types.ts';
 
 function createQuietTideProvider(): TideProvider {
   return (tide: number): TideConfig => ({
@@ -3452,6 +3470,2163 @@ describe('Regression Guardian 11: MetaProgressionStore dual-corrupt salvage & po
       setCalls = 0;
       expect(store.retryBackupMirror()).toBe(false);
       expect(setCalls).toBe(0);
+    }
+  });
+});
+
+// ============================================================================
+// Guardian 12: R114-2 Browser-Harness Defeat-Frame Boss & DeathContext Integrity
+//              (A: 60Hz Same-Tick Boss Kill + Last Escort Breach / Overheat
+//               Self-Burn with t.ashers=[]; B: Bar-Only Encounter Unseen Boss ID)
+// ============================================================================
+describe('Regression Guardian 12: R114-2 Browser-Harness defeat-frame Boss & deathContext integrity', () => {
+  function makeR114ResetBossPresentation(): TelemetrySnapshot['boss'] {
+    return {
+      warningActive: false,
+      barVisible: false,
+      displayName: '执潮者',
+      formIndex: 0,
+      formLabel: '',
+      hpRatio: 0,
+      visualRadius: 0,
+      fullyInFrame: false,
+      scrapCount: 0,
+      deathFxActive: false,
+    };
+  }
+
+  function makeR114AsherSnapshot(
+    overrides: Partial<TelemetryAsherSnapshot> & Pick<TelemetryAsherSnapshot, 'id' | 'kind'>,
+  ): TelemetryAsherSnapshot {
+    return {
+      name: overrides.kind,
+      isBoss: false,
+      formIndex: 0,
+      x: overrides.simX ?? TURRET_X,
+      y: overrides.simY ?? 600,
+      simX: TURRET_X,
+      simY: 600,
+      radius: 18,
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      telegraphKind: null,
+      flashing: false,
+      ...overrides,
+    };
+  }
+
+  function makeR114TelemetrySnapshot(
+    overrides: Partial<TelemetrySnapshot> = {},
+  ): TelemetrySnapshot {
+    const ashers = overrides.ashers ?? [];
+    return {
+      seed: 20261220,
+      tick: 100,
+      tide: 15,
+      devStartTide: 15,
+      phase: 'combat',
+      hp: 40,
+      maxHp: 100,
+      activeDraftKind: null,
+      kills: 0,
+      hitstopMs: 0,
+      renderAlpha: 1,
+      audioMuted: true,
+      projectilesCount: 0,
+      damageNumbers: [],
+      pendingDamageNumbers: 0,
+      damageOverlaps: 0,
+      upgradeChoices: [],
+      appliedUpgrades: [],
+      turret: {
+        id: 'ashrain',
+        heat: 20,
+        maxHeat: 100,
+        overheated: false,
+        throttleTier: 1,
+        throttleLabel: '一档',
+        inRedlineZone: false,
+        redlineDamageBonus: 0,
+        shotsFired: 10,
+      },
+      horde: {
+        activeCount: ashers.length,
+        reserveCount: 0,
+        horizonPressure: 0.2,
+        swarmLodCount: 0,
+        eliteCount: 0,
+        lastKillClusterTier: null,
+        lastKillClusterCount: 0,
+        lastAggregatedHits: 0,
+        lastAggregatedSpawns: 0,
+      },
+      boss: makeR114ResetBossPresentation(),
+      ashers,
+      viewport: {
+        backingWidth: 540,
+        backingHeight: 960,
+        zoomX: 1,
+        zoomY: 1,
+        textResolution: 2,
+      },
+      meta: {
+        ash: 100,
+        totalAshEarned: 100,
+        selectedTurretId: 'ashrain',
+        unlockedTurretCount: 6,
+        unlockedCardCount: 6,
+        loadStatus: 'ok',
+        armoryOpen: false,
+        lastRunAshEarned: 100,
+        settlementOpen: false,
+        settlementRollMs: 0,
+        settlementRollComplete: false,
+      },
+      ...overrides,
+    };
+  }
+
+  function snapshotFromSimState(
+    sim: SimState,
+    startTide: number,
+    settlementRollComplete: boolean,
+  ): TelemetrySnapshot {
+    const ashers: TelemetryAsherSnapshot[] = sim.ashers.map((a) => ({
+      id: a.id,
+      kind: a.kind,
+      name: a.name,
+      isBoss: a.isBoss,
+      formIndex: a.formIndex,
+      x: a.x,
+      y: a.y,
+      simX: a.x,
+      simY: a.y,
+      radius: a.radius,
+      hp: a.hp,
+      maxHp: a.maxHp,
+      shield: a.shield,
+      telegraphKind: a.telegraphKind ?? null,
+      flashing: a.hitFlashMs > 0,
+    }));
+    const liveBoss = sim.ashers.find((a) => a.isBoss && a.hp > 0) ?? null;
+    const isDefeat = sim.phase === 'defeat';
+    return makeR114TelemetrySnapshot({
+      seed: sim.seed,
+      tick: sim.tick,
+      tide: sim.tide,
+      devStartTide: startTide,
+      phase: sim.phase,
+      hp: sim.hp,
+      maxHp: sim.maxHp,
+      kills: sim.kills,
+      appliedUpgrades: sim.appliedUpgrades.slice(),
+      ashers,
+      horde: {
+        activeCount: sim.ashers.length,
+        reserveCount: sim.tideState.pendingSpawns.length,
+        horizonPressure: 0.2,
+        swarmLodCount: 0,
+        eliteCount: 0,
+        lastKillClusterTier: null,
+        lastKillClusterCount: 0,
+        lastAggregatedHits: 0,
+        lastAggregatedSpawns: 0,
+      },
+      turret: {
+        id: sim.turret.spec.id,
+        shotsFired: sim.turret.shotsFired,
+        heat: sim.turret.heat,
+        maxHeat: sim.turret.spec.maxHeat,
+        overheated: sim.turret.overheated,
+        throttleTier: sim.turret.throttleTier,
+        throttleLabel: sim.turret.throttleLabel,
+        inRedlineZone: sim.turret.inRedlineZone,
+        redlineDamageBonus: sim.turret.redlineDamageBonus,
+        ventBarrierHp: sim.cardMods.ventBarrierHp,
+      },
+      // Real AshtideScene runs bossPresentation.reset() & resetBossDeathFxState(true) on defeat
+      boss:
+        !isDefeat && liveBoss !== null
+          ? {
+              warningActive: false,
+              barVisible: true,
+              displayName: liveBoss.name,
+              formIndex: Math.max(1, liveBoss.formIndex),
+              formLabel: `${Math.max(1, liveBoss.formIndex)}阶`,
+              hpRatio: liveBoss.maxHp > 0 ? Math.max(0, liveBoss.hp / liveBoss.maxHp) : 0,
+              visualRadius: liveBoss.radius,
+              fullyInFrame: true,
+              scrapCount: 0,
+              deathFxActive: false,
+            }
+          : makeR114ResetBossPresentation(),
+      meta: {
+        ash: 100,
+        totalAshEarned: 100,
+        selectedTurretId: sim.turret.spec.id,
+        unlockedTurretCount: 6,
+        unlockedCardCount: 6,
+        loadStatus: 'ok',
+        armoryOpen: false,
+        lastRunAshEarned: 100,
+        settlementOpen: isDefeat,
+        settlementRollMs: settlementRollComplete ? 900 : 0,
+        settlementRollComplete,
+      },
+    });
+  }
+
+  function createR114HarnessSandbox(configOverrides: Partial<BrowserHarnessConfig> = {}) {
+    const turretId = configOverrides.turretId ?? 'ashrain';
+    const metaSeed = buildPlaytestMetaStoragePayload(turretId);
+    const script = buildBrowserHarnessScript({
+      mode: configOverrides.mode ?? 'normal',
+      turretId,
+      policy: configOverrides.policy ?? 'tactical',
+      maxFrames: configOverrides.maxFrames ?? 100,
+      warmupFrames: configOverrides.warmupFrames ?? 0,
+      ticksPerFrame: configOverrides.ticksPerFrame ?? 1,
+      screenshotsEnabled: configOverrides.screenshotsEnabled ?? false,
+      mobile: configOverrides.mobile === true,
+      metaSeed,
+    });
+
+    let wallMs = 500;
+    let currentTelemetry: TelemetrySnapshot = makeR114TelemetrySnapshot();
+    const notifications: Array<Record<string, unknown>> = [];
+    const nativeRafQueue = new Map<number, () => void>();
+    let nextNativeRafId = 1;
+
+    class FakeMouseEvent {
+      public readonly type: string;
+      public readonly button: number;
+      public readonly buttons: number;
+      public constructor(type: string, init?: { button?: number; buttons?: number }) {
+        this.type = type;
+        this.button = init?.button ?? 0;
+        this.buttons = init?.buttons ?? 0;
+      }
+    }
+    class FakeKeyboardEvent {
+      public readonly type: string;
+      public readonly key: string;
+      public readonly code: string;
+      public constructor(type: string, init?: { key?: string; code?: string }) {
+        this.type = type;
+        this.key = init?.key ?? '';
+        this.code = init?.code ?? '';
+      }
+    }
+    class FakeHTMLCanvasElement {
+      public isConnected = true;
+      public parentElement: { readonly id: string } | null = { id: 'app' };
+      public getContext(type: string): unknown {
+        if (type === 'webgl2' || type === 'webgl') {
+          return {
+            VENDOR: 0x1f00,
+            RENDERER: 0x1f01,
+            getExtension: () => null,
+            getParameter: () => 'R114GL',
+          };
+        }
+        return null;
+      }
+      public getBoundingClientRect(): { left: number; top: number; width: number; height: number } {
+        return { left: 100, top: 0, width: 540, height: 960 };
+      }
+      public dispatchEvent(): boolean {
+        return true;
+      }
+    }
+    class FakePerformanceObserver {
+      public observe(): void {
+        // no-op
+      }
+      public takeRecords(): readonly unknown[] {
+        return [];
+      }
+    }
+    class FakeResizeObserver {
+      public observe(): void {
+        // no-op
+      }
+      public disconnect(): void {
+        // no-op
+      }
+    }
+
+    const canvas = new FakeHTMLCanvasElement();
+    const storage = createMemoryStorage();
+    interface R114Window {
+      location: { protocol: string };
+      localStorage: StorageLike;
+      crossOriginIsolated: boolean;
+      performance: { now: () => number; memory: { usedJSHeapSize: number } };
+      requestAnimationFrame: (cb: (now: number) => void) => number;
+      cancelAnimationFrame: (id: number) => void;
+      addEventListener: () => void;
+      dispatchEvent: () => boolean;
+      __playtestNotify: (raw: string) => void;
+      __ashtideTelemetry?: () => TelemetrySnapshot;
+      __playtestResume?: () => void;
+      __playtestGetResult?: () => HarnessResultPayload;
+    }
+
+    const fakeWindow: R114Window = {
+      location: { protocol: 'http:' },
+      localStorage: storage,
+      crossOriginIsolated: true,
+      performance: {
+        now: () => {
+          wallMs += 0.005;
+          return wallMs;
+        },
+        memory: { usedJSHeapSize: 40 * 1024 * 1024 },
+      },
+      requestAnimationFrame: (cb: (now: number) => void): number => {
+        const id = nextNativeRafId;
+        nextNativeRafId += 1;
+        nativeRafQueue.set(id, () => cb(wallMs));
+        return id;
+      },
+      cancelAnimationFrame: (id: number): void => {
+        nativeRafQueue.delete(id);
+      },
+      addEventListener: (): void => {
+        // no-op
+      },
+      dispatchEvent: (): boolean => true,
+      __playtestNotify: (raw: string): void => {
+        notifications.push(JSON.parse(raw) as Record<string, unknown>);
+      },
+    };
+
+    const fakeDocument = {
+      querySelector: (sel: string): FakeHTMLCanvasElement | null =>
+        sel === '#app canvas' || sel === 'canvas' ? canvas : null,
+      dispatchEvent: (): boolean => true,
+    };
+
+    const runner = new Function(
+      'window',
+      'document',
+      'HTMLCanvasElement',
+      'MouseEvent',
+      'KeyboardEvent',
+      'PerformanceObserver',
+      'ResizeObserver',
+      script,
+    ) as (
+      w: R114Window,
+      d: typeof fakeDocument,
+      h: typeof FakeHTMLCanvasElement,
+      m: typeof FakeMouseEvent,
+      k: typeof FakeKeyboardEvent,
+      p: typeof FakePerformanceObserver,
+      r: typeof FakeResizeObserver,
+    ) => void;
+    runner(
+      fakeWindow,
+      fakeDocument,
+      FakeHTMLCanvasElement,
+      FakeMouseEvent,
+      FakeKeyboardEvent,
+      FakePerformanceObserver,
+      FakeResizeObserver,
+    );
+    canvas.getContext('webgl2');
+    fakeWindow.__ashtideTelemetry = (): TelemetrySnapshot => currentTelemetry;
+
+    return {
+      notifications,
+      setTelemetry: (next: TelemetrySnapshot): void => {
+        currentTelemetry = next;
+      },
+      advanceWallMs: (deltaMs: number): void => {
+        wallMs += deltaMs;
+      },
+      registerGameRaf: (cb: (ts: number) => void): number =>
+        fakeWindow.requestAnimationFrame(cb),
+      pumpOneNativeRaf: (): boolean => {
+        const first = nativeRafQueue.entries().next();
+        if (first.done) return false;
+        const [id, cb] = first.value;
+        nativeRafQueue.delete(id);
+        wallMs += 16.67;
+        cb();
+        return true;
+      },
+      resumeFromPause: (): void => {
+        fakeWindow.__playtestResume?.();
+      },
+      getResult: (): HarnessResultPayload => {
+        if (!fakeWindow.__playtestGetResult) {
+          throw new Error('Harness __playtestGetResult not mounted');
+        }
+        return fakeWindow.__playtestGetResult();
+      },
+    };
+  }
+
+  function buildR114RunReport(
+    res: HarnessResultPayload,
+    startTide: number,
+    ticksPerFrame = 1,
+  ): PlaytestRunReport {
+    const measuredFrames = res.measuredFrames;
+    const combatFrames = res.combatFrames;
+    const wallDurationMs = measuredFrames > 0 ? Math.max(1, res.wallDurationMs) : 0;
+    const combatWallDurationMs =
+      measuredFrames > 0 && combatFrames > 0 ? Math.max(1, res.combatWallDurationMs) : 0;
+    const rafDtStats = computePercentiles(res.rafDtMs);
+    const frameWorkStats = computePercentiles(res.frameWorkMs);
+    const combatRafStats = computePercentiles(res.combatRafDtMs);
+    const combatFrameWorkStats = computePercentiles(res.combatFrameWorkMs);
+    const simActiveCombatFrameWorkStats = computePercentiles(res.simActiveCombatFrameWorkMs);
+    const effectiveFps =
+      measuredFrames > 0 && wallDurationMs > 0
+        ? Number(((measuredFrames * 1000) / wallDurationMs).toFixed(2))
+        : 0;
+    const combatEffectiveFps =
+      combatFrames === 0 || measuredFrames === 0
+        ? 0
+        : combatRafStats.count > 0 && combatRafStats.avg > 0
+          ? Number((1000 / combatRafStats.avg).toFixed(2))
+          : combatWallDurationMs > 0
+            ? Number(((combatFrames * 1000) / combatWallDurationMs).toFixed(2))
+            : 0;
+    const perfByTide: Record<
+      string,
+      {
+        readonly combatFrames: number;
+        readonly frameWorkMs: ReturnType<typeof computePercentiles>;
+        readonly simActiveCombatFrames: number;
+        readonly simActiveFrameWorkMs: ReturnType<typeof computePercentiles>;
+        readonly peakConcurrent: number;
+      }
+    > = {};
+    for (const [k, vals] of Object.entries(res.combatFrameWorkByTide)) {
+      const activeVals = res.simActiveCombatFrameWorkByTide[k] ?? [];
+      perfByTide[k] = {
+        combatFrames: vals.length,
+        frameWorkMs: computePercentiles(vals),
+        simActiveCombatFrames: activeVals.length,
+        simActiveFrameWorkMs: computePercentiles(activeVals),
+        peakConcurrent: res.peakConcurrentByTide[k] ?? 0,
+      };
+    }
+    const startFrame = Math.min(res.warmupFrames, res.renderedFrames);
+    const endFrame = Math.max(startFrame, res.renderedFrames);
+    const effectiveFinalTide = Math.max(startTide, res.finalTide);
+    const cdpHeapTimeline =
+      endFrame > startFrame
+        ? [
+            { frame: startFrame, tide: startTide, usedMb: 40 },
+            { frame: endFrame, tide: effectiveFinalTide, usedMb: 40 },
+          ]
+        : [{ frame: startFrame, tide: effectiveFinalTide, usedMb: 40 }];
+    const hasPerfHeap = res.heapTimeline.length > 0 && res.heapSamplesMb.length > 0;
+    const perfHeapSummary = computeHeapSummary(res.heapTimeline);
+    const cdpHeapSummary = computeHeapSummary(cdpHeapTimeline);
+    const gameplay: PlaytestRunReport['gameplay'] = {
+      outcome: res.outcome,
+      turretId: 'ashrain',
+      simTurretId: res.simTurretId ?? 'ashrain',
+      policy: 'tactical',
+      requestedSeed: res.reportedSeed ?? 20261220,
+      seed: res.reportedSeed ?? 20261220,
+      requestedStartTide: startTide,
+      startTide: res.reportedStartTide ?? startTide,
+      finalTide: res.finalTide,
+      finalTick: res.finalTick,
+      renderedFrames: res.renderedFrames,
+      warmupFrames: res.warmupFrames,
+      measuredFrames: res.measuredFrames,
+      kills: res.kills,
+      finalHp: res.finalHp,
+      maxHp: res.maxHp,
+      lastRunAshEarned: res.lastRunAshEarned,
+      overheatCount: res.overheatCount,
+      throttleDownCount: res.throttleDownCount,
+      throttleUpCount: res.throttleUpCount,
+      observedThrottleChanges: res.observedThrottleChanges,
+      combatFrames: res.combatFrames,
+      redlineFrames: res.redlineFrames,
+      redlineFrameRatio:
+        res.combatFrames > 0 ? Number((res.redlineFrames / res.combatFrames).toFixed(4)) : 0,
+      overheatedFrames: res.overheatedFrames,
+      overheatedFrameRatio:
+        res.combatFrames > 0 ? Number((res.overheatedFrames / res.combatFrames).toFixed(4)) : 0,
+      throttleTierFrames: res.throttleTierFrames,
+      upgradesPickedCount: res.upgradesPicked.length,
+      upgradesPicked: res.upgradesPicked,
+      appliedUpgrades: res.appliedUpgrades,
+      preAppliedUpgrades: res.preAppliedUpgrades,
+      seenAshlingKinds: res.seenAshlingKinds,
+      offeredCardIds: res.offeredCardIds,
+      unrecognizedAshlingKinds: res.unrecognizedAshlingKinds,
+      unrecognizedOfferedCardIds: res.unrecognizedOfferedCardIds,
+      peakConcurrentByTide: res.peakConcurrentByTide,
+      tideTimeline: res.tideTimeline,
+      bossEncountered: res.bossEncountered,
+      bossDisplayName: res.bossDisplayName,
+      bossEncounters: res.bossEncounters,
+      deathContext: res.deathContext,
+      damageOverlapsPeak: res.damageOverlapsPeak,
+      consoleErrorCount: 0,
+      metaLoadStatus: res.metaLoadStatus,
+      selectedTurretConfirmed: res.selectedTurretConfirmed,
+      unlockedCardCount: res.unlockedCardCount,
+    };
+    return {
+      schemaVersion: 1,
+      timestampIso: '2026-12-20T21:00:00.000Z',
+      url: `http://127.0.0.1:16786/?playtest=1&seed=${gameplay.requestedSeed}&tide=${startTide}&turret=ashrain`,
+      mode: 'normal',
+      policy: 'tactical',
+      noHitstop: false,
+      ticksPerFrame,
+      environment: {
+        gitCommit: '0000000000000000000000000000000000000000',
+        gitDirty: false,
+        gameTreeHash: '0000000000000000000000000000000000000000',
+        gameDirty: false,
+        qaHarnessTreeHash: '0000000000000000000000000000000000000000',
+        qaHarnessDirty: false,
+        phaserMode: 'slim',
+        phaserSlimHash: '0123456789abcdef',
+        viteReusePath: 'preexisting',
+        unlockAllCards: true,
+        startTide,
+        screenshotsEnabled: false,
+        pace: 'uncapped',
+        policy: 'tactical',
+        policyVersion: 'test',
+        chromeFlags: ['--headless=new'],
+        chromeVersion: 'Chrome/130.0.0.0',
+        rendererType: res.rendererType,
+        webglVendor: res.webglVendor,
+        webglRenderer: res.webglRenderer,
+        viewport: {
+          width: 540,
+          height: 960,
+          dpr: 1,
+          backingWidth: res.viewportBackingWidth,
+          backingHeight: res.viewportBackingHeight,
+          textResolution: res.textResolution,
+        },
+        crossOriginIsolated: res.crossOriginIsolated,
+        timerResolutionMs: res.timerResolutionMs,
+        nodeVersion: process.version,
+        platform: process.platform,
+      },
+      gameplay,
+      difficultyGate: evaluateDifficultyGate(gameplay, 'normal'),
+      performance: {
+        wallDurationMs,
+        combatWallDurationMs,
+        screenshotPauseMs: res.screenshotPauseMs,
+        warmupFrames: res.warmupFrames,
+        measuredFrames: res.measuredFrames,
+        hitstopFrozenFrames: res.hitstopFrozenFrames,
+        hitstopFrozenFrameRatio: 0,
+        effectiveFps,
+        combatEffectiveFps,
+        rafDtMs: rafDtStats,
+        frameWorkMs: frameWorkStats,
+        combatRafDtMs: combatRafStats,
+        combatFrameWorkMs: combatFrameWorkStats,
+        simActiveCombatFrameWorkMs: simActiveCombatFrameWorkStats,
+        perfByTide,
+        longTaskCount: 0,
+        maxLongTaskMs: 0,
+        bootLongTaskCount: 0,
+        bootMaxLongTaskMs: 0,
+        combatLongTaskCount: 0,
+        combatMaxLongTaskMs: 0,
+        combatLongTasks: [],
+        heapSamplesMb: res.heapSamplesMb,
+        heapTimeline: res.heapTimeline,
+        heapPeakMb: hasPerfHeap ? perfHeapSummary.peakMb : cdpHeapSummary.peakMb,
+        cdpJsHeapUsedMb: 40,
+        cdpJsHeapTotalMb: 60,
+        cdpPostGcStartMb: 40,
+        cdpPostGcStartFrame: startFrame,
+        cdpPostGcEndMb: 40,
+        cdpPostGcEndFrame: endFrame,
+        cdpRetainedDeltaMb: 0,
+        cdpHeapTimeline,
+        heapSummarySource: hasPerfHeap ? 'performance_memory' : 'cdp_timeline',
+        heapSummary: hasPerfHeap ? perfHeapSummary : cdpHeapSummary,
+        cdpHeapSummary,
+      },
+      screenshots: [],
+      consoleErrors: [],
+    };
+  }
+
+  function driveR114Sandbox(
+    makeFrame: (step: number) => TelemetrySnapshot,
+    startTide: number,
+    label: string,
+    ticksPerFrame = 1,
+  ): {
+    readonly res: HarnessResultPayload;
+    readonly report: PlaytestRunReport;
+    readonly bossIssues: readonly string[];
+    readonly provenanceIssues: readonly string[];
+  } {
+    const box = createR114HarnessSandbox({
+      mode: 'normal',
+      turretId: 'ashrain',
+      policy: 'tactical',
+      maxFrames: 60,
+      warmupFrames: 0,
+      ticksPerFrame,
+      screenshotsEnabled: false,
+    });
+    let step = 0;
+    box.setTelemetry(makeFrame(0));
+    const loop = (): void => {
+      step += 1;
+      box.advanceWallMs(2);
+      box.setTelemetry(makeFrame(step));
+      box.registerGameRaf(loop);
+    };
+    box.registerGameRaf(loop);
+    let cursor = 0;
+    for (let i = 0; i < 40; i += 1) {
+      if (!box.pumpOneNativeRaf()) break;
+      while (cursor < box.notifications.length) {
+        const n = box.notifications[cursor]!;
+        cursor += 1;
+        if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+          box.resumeFromPause();
+        }
+      }
+      if (box.notifications.some((n) => n['type'] === 'done')) break;
+    }
+    const res = box.getResult();
+    const report = buildR114RunReport(res, startTide, ticksPerFrame);
+    const bossIssues = validateBossAndDeathContextIntegrity(report, label, {
+      requireDeathContextOnDefeat: true,
+    });
+    const provenanceIssues = validateCoreSingleRunProvenance(report, label);
+    return { res, report, bossIssues, provenanceIssues };
+  }
+
+  it('[R114-2 Case A1] real 60Hz stepSim same-tick Boss kill + last escort breach (t.ashers=[]) closes bossEncounter without resurrecting dead Boss', () => {
+    const startTide = 15;
+    const sim = createSimState(20261261, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID['ashrain']),
+      maxHp: 100,
+      totalTides: 20,
+      enableUpgrades: false,
+      tideProvider: createQuietTideProvider(),
+    });
+    beginTide(sim, startTide, [], createQuietTideProvider());
+    sim.hp = 8;
+
+    const bossSpec = makeTidebringerSpec(TIDEBRINGER_BY_ID['tidebringer-breachfang'], startTide);
+    const boss = spawnAsherFromSpec(sim, bossSpec, TURRET_X, [], 760);
+    boss.entranceComplete = true;
+    boss.phaseTransitionTicks = 0;
+    boss.formIndex = 3;
+    boss.shield = 0;
+    boss.hp = 1;
+    boss.speed = 0;
+    boss.vy = 0;
+
+    // Position last escort so it crosses DEFENSE_LINE_Y on the exact same tick a turret projectile kills the Boss
+    const escort = spawnAsherFromSpec(
+      sim,
+      makeTargetSpec({
+        id: 'cinder-dart',
+        name: '余烬飞镖',
+        maxHp: 60,
+        speed: 600,
+        contactDamage: 20,
+      }),
+      TURRET_X + 120,
+      [],
+      DEFENSE_LINE_Y - 14,
+    );
+    expect(escort.hp).toBe(60);
+
+    const frames: TelemetrySnapshot[] = [snapshotFromSimState(sim, startTide, false)];
+    let sawSameTickBossKillAndDefeat = false;
+    let defeatTick = -1;
+    for (let tickIdx = 0; tickIdx < 20; tickIdx += 1) {
+      // Hold fire off on tick 0 so the harness records a live measured combat frame with [Boss, Escort],
+      // then fire directly at the 1-HP Boss on tick 1 as the escort breaches on the same tick.
+      const isLethalTick = tickIdx >= 1;
+      if (isLethalTick) {
+        escort.y = DEFENSE_LINE_Y - 2;
+        boss.y = DEFENSE_LINE_Y - 10;
+        sim.turret.fireCooldown = 0;
+      }
+      const evs = stepSim(sim, {
+        aimX: TURRET_X,
+        aimY: boss.y,
+        holdFire: isLethalTick,
+        throttleTier: 1 as ThrottleTier,
+      });
+      const killedBoss = evs.some((e) => e.type === 'kill' && e.isBoss);
+      const endedDefeat = evs.some((e) => e.type === 'run_end' && e.outcome === 'defeat');
+      if (killedBoss && endedDefeat) {
+        sawSameTickBossKillAndDefeat = true;
+        defeatTick = sim.tick;
+      }
+      frames.push(snapshotFromSimState(sim, startTide, false));
+      if (sim.phase === 'defeat') {
+        break;
+      }
+    }
+
+    expect(
+      sawSameTickBossKillAndDefeat,
+      '60Hz stepSim must trigger Boss kill + final escort breach defeat on the exact same tick',
+    ).toBe(true);
+    expect(sim.phase).toBe('defeat');
+    expect(sim.hp).toBe(0);
+    expect(sim.ashers).toHaveLength(0);
+    expect(sim.kills).toBe(1);
+
+    const defeatIdx = frames.length - 1;
+    const { res, bossIssues, provenanceIssues } = driveR114Sandbox(
+      (s) => {
+        if (s < frames.length) {
+          return frames[s]!;
+        }
+        return snapshotFromSimState(sim, startTide, s >= defeatIdx + 2);
+      },
+      startTide,
+      'r114-2-case-a1-sim',
+    );
+
+    expect(res.outcome).toBe('defeat');
+    expect(res.kills).toBe(1);
+    expect(res.deathContext).not.toBeNull();
+    expect(res.deathContext?.bossAlive).toBe(false);
+    expect(res.deathContext?.bossDisplayName).toBeNull();
+    expect(res.deathContext?.bossFormIndex).toBe(0);
+    expect(res.deathContext?.bossHpRatio).toBeNull();
+    expect(res.deathContext?.activeAsherCount).toBe(0);
+    expect(res.deathContext?.activeByKind).toEqual({});
+    expect(res.bossEncounters).toHaveLength(1);
+    expect(res.bossEncounters[0]).toMatchObject({
+      tide: startTide,
+      defeated: true,
+      defeatedTick: defeatTick,
+      minHpRatio: 0,
+    });
+    expect(bossIssues, '[R114-2 Case A1] validateBossAndDeathContextIntegrity must return []').toEqual([]);
+    expect(provenanceIssues, '[R114-2 Case A1] validateCoreSingleRunProvenance must return []').toEqual([]);
+  });
+
+  it('[R114-2 Case A2] real 60Hz stepSim same-tick Boss kill + overheat self-burn defeat (t.ashers=[]) closes bossEncounter without resurrecting dead Boss', () => {
+    const startTide = 15;
+    const sim = createSimState(20261262, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID['ashrain']),
+      maxHp: 100,
+      totalTides: 20,
+      enableUpgrades: false,
+      tideProvider: createQuietTideProvider(),
+    });
+    beginTide(sim, startTide, [], createQuietTideProvider());
+    expect(applyUpgradeCard(sim, 'survival-emergency-purge-shield')).toBe(true);
+    sim.hp = 4;
+
+    const bossSpec = makeTidebringerSpec(TIDEBRINGER_BY_ID['tidebringer-breachfang'], startTide);
+    const boss = spawnAsherFromSpec(sim, bossSpec, TURRET_X, [], 700);
+    boss.entranceComplete = true;
+    boss.phaseTransitionTicks = 0;
+    boss.formIndex = 3;
+    boss.shield = 0;
+    boss.hp = 1;
+    boss.speed = 0;
+    boss.vy = 0;
+
+    // Step 0: measured combat frame with living Boss (no burn zone yet)
+    const frames: TelemetrySnapshot[] = [snapshotFromSimState(sim, startTide, false)];
+    stepSim(sim, { aimX: TURRET_X, aimY: 700, holdFire: false, throttleTier: 1 as ThrottleTier });
+    frames.push(snapshotFromSimState(sim, startTide, false));
+
+    // Lethal tick: burn zone kills the 1-HP Boss in stepBurnZones while turret shot pushes heat to overheat
+    // self-burn (5 true dmg >= 4 hp) in stepTurret on the EXACT same 60Hz tick!
+    sim.burnZones.push({
+      id: 99001,
+      x: boss.x,
+      y: boss.y,
+      radius: 40,
+      dps: 240,
+      remainingTicks: 120,
+      maxTicks: 120,
+    });
+    sim.turret.heat = sim.turret.spec.maxHeat - 0.5;
+    sim.turret.fireCooldown = 0;
+    const evs = stepSim(sim, {
+      aimX: TURRET_X,
+      aimY: boss.y,
+      holdFire: true,
+      throttleTier: 1 as ThrottleTier,
+    });
+    expect(evs.some((e) => e.type === 'kill' && e.isBoss)).toBe(true);
+    expect(evs.some((e) => e.type === 'overheat' && e.entered)).toBe(true);
+    expect(evs.some((e) => e.type === 'run_end' && e.outcome === 'defeat')).toBe(true);
+    expect(sim.phase).toBe('defeat');
+    expect(sim.hp).toBe(0);
+    expect(sim.turret.overheated).toBe(true);
+    expect(sim.ashers).toHaveLength(0);
+    expect(sim.kills).toBe(1);
+    const defeatTick = sim.tick;
+    frames.push(snapshotFromSimState(sim, startTide, false));
+
+    const defeatIdx = frames.length - 1;
+    const { res, bossIssues, provenanceIssues } = driveR114Sandbox(
+      (s) => {
+        if (s < frames.length) {
+          return frames[s]!;
+        }
+        return snapshotFromSimState(sim, startTide, s >= defeatIdx + 2);
+      },
+      startTide,
+      'r114-2-case-a2-overheat',
+    );
+
+    expect(res.outcome).toBe('defeat');
+    expect(res.deathContext?.bossAlive).toBe(false);
+    expect(res.deathContext?.turretOverheated).toBe(true);
+    expect(res.deathContext?.bossDisplayName).toBeNull();
+    expect(res.deathContext?.bossHpRatio).toBeNull();
+    expect(res.deathContext?.activeAsherCount).toBe(0);
+    expect(res.bossEncounters).toHaveLength(1);
+    expect(res.bossEncounters[0]).toMatchObject({
+      tide: startTide,
+      defeated: true,
+      defeatedTick: defeatTick,
+      minHpRatio: 0,
+    });
+    expect(bossIssues, '[R114-2 Case A2] validateBossAndDeathContextIntegrity must return []').toEqual([]);
+    expect(provenanceIssues, '[R114-2 Case A2] validateCoreSingleRunProvenance must return []').toEqual([]);
+  });
+
+  it('[R114-2 / H3A-R1-1 / H3A-R1-2 Case A3] closes Boss on real 60Hz multi-escort same-tick/Aegis/tpf=2 breaches while guarding zero-kill resets and dual-Boss partial kills', () => {
+    const startTide = 15;
+
+    // (1) Real 60Hz stepSim: sim.hp=12, same-tick Boss kill + 2 cinder-dart breaches (8+8 dmg, t.ashers=[], killDelta=1)
+    {
+      const sim = createSimState(20261263, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID['ashrain']),
+        maxHp: 100,
+        totalTides: 20,
+        enableUpgrades: false,
+        tideProvider: createQuietTideProvider(),
+      });
+      beginTide(sim, startTide, [], createQuietTideProvider());
+      sim.hp = 12;
+
+      const bossSpec = makeTidebringerSpec(TIDEBRINGER_BY_ID['tidebringer-breachfang'], startTide);
+      const boss = spawnAsherFromSpec(sim, bossSpec, TURRET_X, [], 760);
+      boss.entranceComplete = true;
+      boss.phaseTransitionTicks = 0;
+      boss.formIndex = 3;
+      boss.shield = 0;
+      boss.hp = 1;
+      boss.speed = 0;
+      boss.vy = 0;
+
+      const escortSpec = makeTargetSpec({
+        id: 'cinder-dart',
+        name: '余烬飞镖',
+        maxHp: 60,
+        speed: 600,
+        contactDamage: 8,
+      });
+      const escort1 = spawnAsherFromSpec(sim, escortSpec, TURRET_X - 110, [], DEFENSE_LINE_Y - 14);
+      const escort2 = spawnAsherFromSpec(sim, escortSpec, TURRET_X + 110, [], DEFENSE_LINE_Y - 14);
+
+      const frames: TelemetrySnapshot[] = [snapshotFromSimState(sim, startTide, false)];
+      let sawSameTickBossKillAndDefeat = false;
+      let defeatTick = -1;
+      for (let tickIdx = 0; tickIdx < 20; tickIdx += 1) {
+        const isLethalTick = tickIdx >= 1;
+        if (isLethalTick) {
+          escort1.y = DEFENSE_LINE_Y - 2;
+          escort2.y = DEFENSE_LINE_Y - 2;
+          boss.y = DEFENSE_LINE_Y - 10;
+          sim.turret.fireCooldown = 0;
+        }
+        const evs = stepSim(sim, {
+          aimX: TURRET_X,
+          aimY: boss.y,
+          holdFire: isLethalTick,
+          throttleTier: 1 as ThrottleTier,
+        });
+        if (
+          evs.some((e) => e.type === 'kill' && e.isBoss) &&
+          evs.some((e) => e.type === 'run_end' && e.outcome === 'defeat')
+        ) {
+          sawSameTickBossKillAndDefeat = true;
+          defeatTick = sim.tick;
+        }
+        frames.push(snapshotFromSimState(sim, startTide, false));
+        if (sim.phase === 'defeat') break;
+      }
+
+      expect(sawSameTickBossKillAndDefeat).toBe(true);
+      expect(sim.phase).toBe('defeat');
+      expect(sim.hp).toBe(0);
+      expect(sim.ashers).toHaveLength(0);
+      expect(sim.kills).toBe(1);
+
+      const defeatIdx = frames.length - 1;
+      const { res, bossIssues, provenanceIssues } = driveR114Sandbox(
+        (s) => (s < frames.length ? frames[s]! : snapshotFromSimState(sim, startTide, s >= defeatIdx + 2)),
+        startTide,
+        'h3a-r1-a3-1-same-tick-2-escorts-hp12',
+      );
+      expect(res.outcome).toBe('defeat');
+      expect(res.deathContext?.bossAlive).toBe(false);
+      expect(res.deathContext?.bossDisplayName).toBeNull();
+      expect(res.deathContext?.bossHpRatio).toBeNull();
+      expect(res.deathContext?.activeAsherCount).toBe(0);
+      expect(res.deathContext?.activeByKind).toEqual({});
+      expect(res.bossEncounters).toHaveLength(1);
+      expect(res.bossEncounters[0]).toMatchObject({
+        tide: startTide,
+        defeated: true,
+        defeatedTick: defeatTick,
+        minHpRatio: 0,
+      });
+      expect(bossIssues).toEqual([]);
+      expect(provenanceIssues).toEqual([]);
+    }
+
+    // (2) Real 60Hz stepSim: sim.hp=1, aegisReady=true, same-tick Boss kill + 2 escort breaches
+    //     (first blocked by Aegis plate and cleared without incrementing kills, second lethal -> t.ashers=[], killDelta=1)
+    {
+      const sim = createSimState(20261264, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID['ashrain']),
+        maxHp: 100,
+        totalTides: 20,
+        enableUpgrades: false,
+        tideProvider: createQuietTideProvider(),
+      });
+      beginTide(sim, startTide, [], createQuietTideProvider());
+      expect(applyUpgradeCard(sim, 'survival-ablative-plates')).toBe(true);
+      expect(sim.cardMods.aegisReady).toBe(true);
+      sim.hp = 1;
+
+      const bossSpec = makeTidebringerSpec(TIDEBRINGER_BY_ID['tidebringer-breachfang'], startTide);
+      const boss = spawnAsherFromSpec(sim, bossSpec, TURRET_X, [], 760);
+      boss.entranceComplete = true;
+      boss.phaseTransitionTicks = 0;
+      boss.formIndex = 3;
+      boss.shield = 0;
+      boss.hp = 1;
+      boss.speed = 0;
+      boss.vy = 0;
+
+      const escortSpec = makeTargetSpec({
+        id: 'cinder-dart',
+        name: '余烬飞镖',
+        maxHp: 60,
+        speed: 600,
+        contactDamage: 8,
+      });
+      const escort1 = spawnAsherFromSpec(sim, escortSpec, TURRET_X - 110, [], DEFENSE_LINE_Y - 14);
+      const escort2 = spawnAsherFromSpec(sim, escortSpec, TURRET_X + 110, [], DEFENSE_LINE_Y - 14);
+
+      const frames: TelemetrySnapshot[] = [snapshotFromSimState(sim, startTide, false)];
+      let sawSameTickBossKillAndAegisBreakDefeat = false;
+      let defeatTick = -1;
+      for (let tickIdx = 0; tickIdx < 20; tickIdx += 1) {
+        const isLethalTick = tickIdx >= 1;
+        if (isLethalTick) {
+          escort1.y = DEFENSE_LINE_Y - 2;
+          escort2.y = DEFENSE_LINE_Y - 2;
+          boss.y = DEFENSE_LINE_Y - 10;
+          sim.turret.fireCooldown = 0;
+        }
+        const evs = stepSim(sim, {
+          aimX: TURRET_X,
+          aimY: boss.y,
+          holdFire: isLethalTick,
+          throttleTier: 1 as ThrottleTier,
+        });
+        if (
+          evs.some((e) => e.type === 'kill' && e.isBoss) &&
+          evs.some((e) => e.type === 'run_end' && e.outcome === 'defeat')
+        ) {
+          sawSameTickBossKillAndAegisBreakDefeat = true;
+          defeatTick = sim.tick;
+        }
+        frames.push(snapshotFromSimState(sim, startTide, false));
+        if (sim.phase === 'defeat') break;
+      }
+
+      expect(sawSameTickBossKillAndAegisBreakDefeat).toBe(true);
+      expect(sim.cardMods.aegisReady).toBe(false);
+      expect(sim.phase).toBe('defeat');
+      expect(sim.hp).toBe(0);
+      expect(sim.ashers).toHaveLength(0);
+      expect(sim.kills).toBe(1);
+
+      const defeatIdx = frames.length - 1;
+      const { res, bossIssues, provenanceIssues } = driveR114Sandbox(
+        (s) => (s < frames.length ? frames[s]! : snapshotFromSimState(sim, startTide, s >= defeatIdx + 2)),
+        startTide,
+        'h3a-r1-a3-2-same-tick-aegis-2-escorts',
+      );
+      expect(res.outcome).toBe('defeat');
+      expect(res.deathContext?.bossAlive).toBe(false);
+      expect(res.deathContext?.bossDisplayName).toBeNull();
+      expect(res.deathContext?.bossHpRatio).toBeNull();
+      expect(res.deathContext?.activeAsherCount).toBe(0);
+      expect(res.deathContext?.activeByKind).toEqual({});
+      expect(res.bossEncounters).toHaveLength(1);
+      expect(res.bossEncounters[0]).toMatchObject({
+        tide: startTide,
+        defeated: true,
+        defeatedTick: defeatTick,
+        minHpRatio: 0,
+      });
+      expect(bossIssues).toEqual([]);
+      expect(provenanceIssues).toEqual([]);
+    }
+
+    // (3) Real 60Hz stepSim tpf=2: Tick 1 kills Boss + escort 1 breaches (hp 12->4),
+    //     Tick 2 escort 2 breaches (hp 4->0, defeat) -> harness samples only pre-defeat [Boss,e1,e2] & Tick 2 []
+    {
+      const sim = createSimState(20261265, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID['ashrain']),
+        maxHp: 100,
+        totalTides: 20,
+        enableUpgrades: false,
+        tideProvider: createQuietTideProvider(),
+      });
+      beginTide(sim, startTide, [], createQuietTideProvider());
+      sim.hp = 12;
+
+      const bossSpec = makeTidebringerSpec(TIDEBRINGER_BY_ID['tidebringer-breachfang'], startTide);
+      const boss = spawnAsherFromSpec(sim, bossSpec, TURRET_X, [], 760);
+      boss.entranceComplete = true;
+      boss.phaseTransitionTicks = 0;
+      boss.formIndex = 3;
+      boss.shield = 0;
+      boss.hp = 1;
+      boss.speed = 0;
+      boss.vy = 0;
+
+      const escortSpec = makeTargetSpec({
+        id: 'cinder-dart',
+        name: '余烬飞镖',
+        maxHp: 60,
+        speed: 600,
+        contactDamage: 8,
+      });
+      const escort1 = spawnAsherFromSpec(sim, escortSpec, TURRET_X - 110, [], DEFENSE_LINE_Y - 14);
+      const escort2 = spawnAsherFromSpec(sim, escortSpec, TURRET_X + 110, [], DEFENSE_LINE_Y - 24);
+
+      const sampledFrames: TelemetrySnapshot[] = [snapshotFromSimState(sim, startTide, false)];
+      // Warm non-lethal combat frame so harness records [Boss, escort1, escort2]
+      stepSim(sim, { aimX: TURRET_X, aimY: boss.y, holdFire: false, throttleTier: 1 as ThrottleTier });
+      sampledFrames.push(snapshotFromSimState(sim, startTide, false));
+
+      // tpf=2 Tick 1: Boss dies + escort1 breaches (hp 12 -> 4), escort2 stays just short of defense line
+      boss.y = DEFENSE_LINE_Y - 10;
+      escort1.y = DEFENSE_LINE_Y - 2;
+      escort2.y = DEFENSE_LINE_Y - 18;
+      sim.turret.fireCooldown = 0;
+      const tick1Evs = stepSim(sim, {
+        aimX: TURRET_X,
+        aimY: boss.y,
+        holdFire: true,
+        throttleTier: 1 as ThrottleTier,
+      });
+      expect(tick1Evs.some((e) => e.type === 'kill' && e.isBoss)).toBe(true);
+      expect(sim.phase).toBe('combat');
+      expect(sim.hp).toBe(4);
+      expect(sim.kills).toBe(1);
+      expect(sim.ashers).toHaveLength(1);
+
+      // tpf=2 Tick 2: escort2 breaches -> lethal defeat with sim.ashers=[] and kills still 1 (no frame sampled between Tick 1 & Tick 2)
+      escort2.y = DEFENSE_LINE_Y - 2;
+      const tick2Evs = stepSim(sim, {
+        aimX: TURRET_X,
+        aimY: boss.y,
+        holdFire: false,
+        throttleTier: 1 as ThrottleTier,
+      });
+      expect(tick2Evs.some((e) => e.type === 'run_end' && e.outcome === 'defeat')).toBe(true);
+      expect(sim.phase).toBe('defeat');
+      expect(sim.hp).toBe(0);
+      expect(sim.ashers).toHaveLength(0);
+      expect(sim.kills).toBe(1);
+      const defeatTick = sim.tick;
+      sampledFrames.push(snapshotFromSimState(sim, startTide, false));
+
+      const defeatIdx = sampledFrames.length - 1;
+      const { res, bossIssues, provenanceIssues } = driveR114Sandbox(
+        (s) =>
+          s < sampledFrames.length
+            ? sampledFrames[s]!
+            : snapshotFromSimState(sim, startTide, s >= defeatIdx + 2),
+        startTide,
+        'h3a-r1-a3-3-tpf2-cross-tick-2-escorts',
+        2,
+      );
+      expect(res.outcome).toBe('defeat');
+      expect(res.deathContext?.bossAlive).toBe(false);
+      expect(res.deathContext?.bossDisplayName).toBeNull();
+      expect(res.deathContext?.bossHpRatio).toBeNull();
+      expect(res.deathContext?.activeAsherCount).toBe(0);
+      expect(res.deathContext?.activeByKind).toEqual({});
+      expect(res.bossEncounters).toHaveLength(1);
+      expect(res.bossEncounters[0]).toMatchObject({
+        tide: startTide,
+        defeated: true,
+        defeatedTick: defeatTick,
+        minHpRatio: 0,
+      });
+      expect(bossIssues).toEqual([]);
+      expect(provenanceIssues).toEqual([]);
+    }
+
+    // Synthetic guards (4) zero-kill reset & (5) dual-Boss partial vs full kill
+    const liveBoss = makeR114AsherSnapshot({
+      id: 114001,
+      kind: 'tidebringer-breachfang',
+      name: '蚀壁冲潮者',
+      isBoss: true,
+      formIndex: 2,
+      simY: 780,
+      hp: 300,
+      maxHp: 1000,
+    });
+    const liveBoss2 = makeR114AsherSnapshot({
+      id: 114004,
+      kind: 'tidebringer-breachfang',
+      name: '蚀壁冲潮者',
+      isBoss: true,
+      formIndex: 2,
+      simY: 760,
+      hp: 400,
+      maxHp: 1000,
+    });
+    const escort1 = makeR114AsherSnapshot({
+      id: 114002,
+      kind: 'cinder-dart',
+      simY: 810,
+      hp: 30,
+      maxHp: 30,
+    });
+
+    const runEmptyDefeatCase = (
+      preAshers: readonly TelemetryAsherSnapshot[],
+      preKills: number,
+      defeatKills: number,
+      label: string,
+    ) =>
+      driveR114Sandbox(
+        (s) => {
+          const isDefeat = s >= 3;
+          return makeR114TelemetrySnapshot({
+            tick: 200 + s * 2,
+            tide: startTide,
+            devStartTide: startTide,
+            phase: isDefeat ? 'defeat' : 'combat',
+            hp: isDefeat ? 0 : 12,
+            kills: isDefeat ? defeatKills : preKills,
+            ashers: isDefeat ? [] : preAshers,
+            boss: isDefeat
+              ? makeR114ResetBossPresentation()
+              : {
+                  warningActive: false,
+                  barVisible: true,
+                  displayName: '蚀壁冲潮者',
+                  formIndex: 2,
+                  formLabel: '二阶',
+                  hpRatio: 0.3,
+                  visualRadius: 44,
+                  fullyInFrame: true,
+                  scrapCount: 0,
+                  deathFxActive: false,
+                },
+            meta: {
+              ash: 100,
+              totalAshEarned: 100,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 6,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: 100,
+              settlementOpen: isDefeat,
+              settlementRollMs: s >= 5 ? 900 : 0,
+              settlementRollComplete: s >= 5,
+            },
+          });
+        },
+        startTide,
+        label,
+      );
+
+    // (4) Reverse guard: killDelta === 0 with [Boss, escort1] MUST NOT falsely close living Boss
+    {
+      const { res, bossIssues, provenanceIssues } = runEmptyDefeatCase(
+        [liveBoss, escort1],
+        5,
+        5,
+        'h3a-r1-a3-4-zero-kill-guard',
+      );
+      expect(res.deathContext?.bossAlive).toBe(true);
+      expect(res.deathContext?.bossHpRatio).toBeCloseTo(0.3, 4);
+      expect(res.bossEncounters[0]?.defeated).toBe(false);
+      expect(bossIssues).toEqual([]);
+      expect(provenanceIssues).toEqual([]);
+    }
+
+    // (5a) Dual-Boss guard (prevBossCount=2): killDelta=1 (< 2) MUST NOT close Boss encounter
+    {
+      const { res, bossIssues, provenanceIssues } = runEmptyDefeatCase(
+        [liveBoss, liveBoss2, escort1],
+        5,
+        6,
+        'h3a-r1-a3-5a-dual-boss-partial-kill-guard',
+      );
+      expect(res.deathContext?.bossAlive).toBe(true);
+      expect(res.deathContext?.bossHpRatio).toBeCloseTo(0.3, 4);
+      expect(res.bossEncounters[0]?.defeated).toBe(false);
+      expect(bossIssues).toEqual([]);
+      expect(provenanceIssues).toEqual([]);
+    }
+
+    // (5b) Dual-Boss full kill (prevBossCount=2): killDelta=2 (>= 2) MUST close Boss encounter
+    {
+      const { res, bossIssues, provenanceIssues } = runEmptyDefeatCase(
+        [liveBoss, liveBoss2, escort1],
+        5,
+        7,
+        'h3a-r1-a3-5b-dual-boss-full-kill-close',
+      );
+      expect(res.deathContext?.bossAlive).toBe(false);
+      expect(res.deathContext?.bossHpRatio).toBeNull();
+      expect(res.deathContext?.activeAsherCount).toBe(0);
+      expect(res.bossEncounters[0]).toMatchObject({
+        tide: startTide,
+        defeated: true,
+        defeatedTick: 206,
+        minHpRatio: 0,
+      });
+      expect(bossIssues).toEqual([]);
+      expect(provenanceIssues).toEqual([]);
+    }
+  });
+
+  it('[H3A-R1-3 / H3A-R2-1] prevents cross-tide and same-tide pre-Boss lastPreDefeatTelemetry contamination and keeps ATTACK A-4 / A-4b (boss_intro -> empty 0-kill defeat) 100% integrity-clean', () => {
+    const tide14Escort = makeR114AsherSnapshot({
+      id: 115001,
+      kind: 'cinder-dart',
+      simY: 790,
+      hp: 30,
+      maxHp: 30,
+    });
+
+    // (1) ATTACK A-4: Tide 14 combat stores lastPreDefeatTelemetry (no Boss, overheated=true, tier=3),
+    //     Tide 15 boss_intro sets barVisible=true (creates undefeated Boss encounter without updating
+    //     lastPreDefeatTelemetry), next frame enters defeat with t.ashers=[], barVisible=false, killDelta=0.
+    //     Must NOT leak Tide 14 escort/turret state into deathContext, must NOT falsely close the undefeated
+    //     Boss on 0 kills, and must pass validateBossAndDeathContextIntegrity + validateCoreSingleRunProvenance!
+    {
+      const { res, bossIssues, provenanceIssues } = driveR114Sandbox(
+        (s) => {
+          if (s <= 1) {
+            return makeR114TelemetrySnapshot({
+              tick: 1400 + s * 2,
+              tide: 14,
+              devStartTide: 14,
+              phase: 'combat',
+              hp: 40,
+              kills: 10,
+              ashers: [tide14Escort],
+              turret: {
+                id: 'ashrain',
+                heat: 100,
+                maxHeat: 100,
+                overheated: true,
+                throttleTier: 3,
+                throttleLabel: '三档',
+                inRedlineZone: false,
+                redlineDamageBonus: 0,
+                shotsFired: 50,
+              },
+              boss: makeR114ResetBossPresentation(),
+            });
+          }
+          if (s === 2) {
+            return makeR114TelemetrySnapshot({
+              tick: 1500,
+              tide: 15,
+              devStartTide: 14,
+              phase: 'boss_intro',
+              hp: 40,
+              kills: 10,
+              ashers: [],
+              turret: {
+                id: 'ashrain',
+                heat: 15,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 1,
+                throttleLabel: '一档',
+                inRedlineZone: false,
+                redlineDamageBonus: 0,
+                shotsFired: 50,
+              },
+              boss: {
+                warningActive: false,
+                barVisible: true,
+                displayName: '蚀壁冲潮者',
+                formIndex: 1,
+                formLabel: '一阶',
+                hpRatio: 1,
+                visualRadius: 44,
+                fullyInFrame: true,
+                scrapCount: 0,
+                deathFxActive: false,
+              },
+            });
+          }
+          return makeR114TelemetrySnapshot({
+            tick: 1502 + (s - 3) * 2,
+            tide: 15,
+            devStartTide: 14,
+            phase: 'defeat',
+            hp: 0,
+            kills: 10,
+            ashers: [],
+            turret: {
+              id: 'ashrain',
+              heat: 10,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              throttleLabel: '一档',
+              inRedlineZone: false,
+              redlineDamageBonus: 0,
+              shotsFired: 50,
+            },
+            boss: makeR114ResetBossPresentation(),
+            meta: {
+              ash: 100,
+              totalAshEarned: 100,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 6,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: 100,
+              settlementOpen: true,
+              settlementRollMs: s >= 5 ? 900 : 0,
+              settlementRollComplete: s >= 5,
+            },
+          });
+        },
+        14,
+        'h3a-r1-3-attack-a4-cross-tide-boss-intro-0kill',
+      );
+
+      expect(res.outcome).toBe('defeat');
+      expect(res.deathContext).not.toBeNull();
+      expect(res.deathContext?.tide).toBe(15);
+      // Must use Tide 15 defeat turret state, never stale Tide 14 overheated/tier-3 state or escorts
+      expect(res.deathContext?.turretOverheated).toBe(false);
+      expect(res.deathContext?.throttleTier).toBe(1);
+      expect(res.deathContext?.activeByKind['cinder-dart']).toBeUndefined();
+      // Undefeated Tide 15 Boss must stay alive with consistent non-empty kind & positive HP ratio
+      expect(res.deathContext?.bossAlive).toBe(true);
+      expect(res.deathContext?.bossDisplayName).toBe('蚀壁冲潮者');
+      expect(res.deathContext?.bossFormIndex).toBe(1);
+      expect(res.deathContext?.bossHpRatio).toBe(1);
+      expect(res.deathContext?.activeAsherCount).toBe(1);
+      expect(res.deathContext?.activeByKind).toEqual({ 'tidebringer-breachfang': 1 });
+      expect(res.seenAshlingKinds['tidebringer-breachfang']).toBe(1);
+      expect(res.unrecognizedAshlingKinds).toEqual([]);
+      expect(res.bossEncounters).toHaveLength(1);
+      expect(res.bossEncounters[0]).toMatchObject({
+        tide: 15,
+        displayName: '蚀壁冲潮者',
+        defeated: false,
+        defeatedTick: null,
+        minHpRatio: 1,
+        maxFormSeen: 1,
+      });
+      expect(bossIssues, '[H3A-R1-3 ATTACK A-4] validateBossAndDeathContextIntegrity must return []').toEqual([]);
+      expect(provenanceIssues, '[H3A-R1-3 ATTACK A-4] validateCoreSingleRunProvenance must return []').toEqual([]);
+    }
+
+    // (2) Cross-tide non-Boss defeat with t.ashers=[]: must NOT fall back to Tide 14 lastPreDefeatTelemetry
+    {
+      const { res, bossIssues, provenanceIssues } = driveR114Sandbox(
+        (s) => {
+          if (s <= 1) {
+            return makeR114TelemetrySnapshot({
+              tick: 1400 + s * 2,
+              tide: 14,
+              devStartTide: 14,
+              phase: 'combat',
+              hp: 40,
+              kills: 10,
+              ashers: [tide14Escort],
+              turret: {
+                id: 'ashrain',
+                heat: 100,
+                maxHeat: 100,
+                overheated: true,
+                throttleTier: 3,
+                throttleLabel: '三档',
+                inRedlineZone: false,
+                redlineDamageBonus: 0,
+                shotsFired: 50,
+              },
+            });
+          }
+          if (s === 2) {
+            return makeR114TelemetrySnapshot({
+              tick: 1500,
+              tide: 15,
+              devStartTide: 14,
+              phase: 'intermission',
+              hp: 40,
+              kills: 10,
+              ashers: [],
+            });
+          }
+          return makeR114TelemetrySnapshot({
+            tick: 1502 + (s - 3) * 2,
+            tide: 15,
+            devStartTide: 14,
+            phase: 'defeat',
+            hp: 0,
+            kills: 10,
+            ashers: [],
+            turret: {
+              id: 'ashrain',
+              heat: 12,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              throttleLabel: '一档',
+              inRedlineZone: false,
+              redlineDamageBonus: 0,
+              shotsFired: 50,
+            },
+            meta: {
+              ash: 100,
+              totalAshEarned: 100,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 6,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: 100,
+              settlementOpen: true,
+              settlementRollMs: s >= 5 ? 900 : 0,
+              settlementRollComplete: s >= 5,
+            },
+          });
+        },
+        14,
+        'h3a-r1-3-cross-tide-non-boss-empty-defeat',
+      );
+
+      expect(res.outcome).toBe('defeat');
+      expect(res.deathContext).not.toBeNull();
+      expect(res.deathContext?.tide).toBe(15);
+      expect(res.deathContext?.turretOverheated).toBe(false);
+      expect(res.deathContext?.throttleTier).toBe(1);
+      expect(res.deathContext?.activeAsherCount).toBe(0);
+      expect(res.deathContext?.activeByKind).toEqual({});
+      expect(res.deathContext?.nearDefenseLineTop5).toEqual([]);
+      expect(res.deathContext?.bossAlive).toBe(false);
+      expect(bossIssues).toEqual([]);
+      expect(provenanceIssues).toEqual([]);
+    }
+
+    // (3) Cross-tide boss_intro -> first-frame Boss kill + empty defeat (defeatKillDelta=1):
+    //     must close Tide 15 Boss without resurrecting it or leaking Tide 14 escorts
+    {
+      const { res, bossIssues, provenanceIssues } = driveR114Sandbox(
+        (s) => {
+          if (s <= 1) {
+            return makeR114TelemetrySnapshot({
+              tick: 1400 + s * 2,
+              tide: 14,
+              devStartTide: 14,
+              phase: 'combat',
+              hp: 40,
+              kills: 10,
+              ashers: [tide14Escort],
+              boss: makeR114ResetBossPresentation(),
+            });
+          }
+          if (s === 2) {
+            return makeR114TelemetrySnapshot({
+              tick: 1500,
+              tide: 15,
+              devStartTide: 14,
+              phase: 'boss_intro',
+              hp: 40,
+              kills: 10,
+              ashers: [],
+              boss: {
+                warningActive: false,
+                barVisible: true,
+                displayName: '蚀壁冲潮者',
+                formIndex: 1,
+                formLabel: '一阶',
+                hpRatio: 1,
+                visualRadius: 44,
+                fullyInFrame: true,
+                scrapCount: 0,
+                deathFxActive: false,
+              },
+            });
+          }
+          return makeR114TelemetrySnapshot({
+            tick: 1502 + (s - 3) * 2,
+            tide: 15,
+            devStartTide: 14,
+            phase: 'defeat',
+            hp: 0,
+            kills: 11,
+            ashers: [],
+            boss: makeR114ResetBossPresentation(),
+            meta: {
+              ash: 100,
+              totalAshEarned: 100,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 6,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: 100,
+              settlementOpen: true,
+              settlementRollMs: s >= 5 ? 900 : 0,
+              settlementRollComplete: s >= 5,
+            },
+          });
+        },
+        14,
+        'h3a-r1-3-cross-tide-boss-intro-first-frame-kill',
+      );
+
+      expect(res.outcome).toBe('defeat');
+      expect(res.deathContext?.tide).toBe(15);
+      expect(res.deathContext?.bossAlive).toBe(false);
+      expect(res.deathContext?.bossDisplayName).toBeNull();
+      expect(res.deathContext?.bossHpRatio).toBeNull();
+      expect(res.deathContext?.activeAsherCount).toBe(0);
+      expect(res.deathContext?.activeByKind).toEqual({});
+      expect(res.bossEncounters).toHaveLength(1);
+      expect(res.bossEncounters[0]).toMatchObject({
+        tide: 15,
+        displayName: '蚀壁冲潮者',
+        defeated: true,
+        defeatedTick: 1502,
+        minHpRatio: 0,
+      });
+      expect(bossIssues).toEqual([]);
+      expect(provenanceIssues).toEqual([]);
+    }
+
+    // (4a) ATTACK A-4b [H3A-R2-1]: Same-tide pre-Boss combat (preAshers=[escort], barVisible=false)
+    //      sets lastPreDefeatTelemetry -> same-tide boss_intro (barVisible=true, creates undefeated
+    //      bossEncounterMap[15] without updating lastPreDefeatTelemetry) -> empty defeat (t.ashers=[],
+    //      barVisible=false, killDelta=0). Must ignore the bossless sameTidePreDefeat, keep fresh defeat
+    //      turret state without leaking pre-Boss escorts, preserve undefeated Boss, and pass integrity checks!
+    {
+      const tide15PreBossEscort = makeR114AsherSnapshot({
+        id: 115002,
+        kind: 'cinder-dart',
+        simY: 790,
+        hp: 30,
+        maxHp: 30,
+      });
+      const { res, bossIssues, provenanceIssues } = driveR114Sandbox(
+        (s) => {
+          if (s <= 1) {
+            return makeR114TelemetrySnapshot({
+              tick: 1500 + s * 2,
+              tide: 15,
+              devStartTide: 15,
+              phase: 'combat',
+              hp: 40,
+              kills: 10,
+              ashers: [tide15PreBossEscort],
+              turret: {
+                id: 'ashrain',
+                heat: 100,
+                maxHeat: 100,
+                overheated: true,
+                throttleTier: 3,
+                throttleLabel: '三档',
+                inRedlineZone: false,
+                redlineDamageBonus: 0,
+                shotsFired: 50,
+              },
+              boss: makeR114ResetBossPresentation(),
+            });
+          }
+          if (s === 2) {
+            return makeR114TelemetrySnapshot({
+              tick: 1504,
+              tide: 15,
+              devStartTide: 15,
+              phase: 'boss_intro',
+              hp: 40,
+              kills: 10,
+              ashers: [],
+              turret: {
+                id: 'ashrain',
+                heat: 15,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 1,
+                throttleLabel: '一档',
+                inRedlineZone: false,
+                redlineDamageBonus: 0,
+                shotsFired: 50,
+              },
+              boss: {
+                warningActive: false,
+                barVisible: true,
+                displayName: '蚀壁冲潮者',
+                formIndex: 1,
+                formLabel: '一阶',
+                hpRatio: 1,
+                visualRadius: 44,
+                fullyInFrame: true,
+                scrapCount: 0,
+                deathFxActive: false,
+              },
+            });
+          }
+          return makeR114TelemetrySnapshot({
+            tick: 1506 + (s - 3) * 2,
+            tide: 15,
+            devStartTide: 15,
+            phase: 'defeat',
+            hp: 0,
+            kills: 10,
+            ashers: [],
+            turret: {
+              id: 'ashrain',
+              heat: 10,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              throttleLabel: '一档',
+              inRedlineZone: false,
+              redlineDamageBonus: 0,
+              shotsFired: 50,
+            },
+            boss: makeR114ResetBossPresentation(),
+            meta: {
+              ash: 100,
+              totalAshEarned: 100,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 6,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: 100,
+              settlementOpen: true,
+              settlementRollMs: s >= 5 ? 900 : 0,
+              settlementRollComplete: s >= 5,
+            },
+          });
+        },
+        15,
+        'h3a-r2-1-attack-a4b-same-tide-preboss-escort-0kill',
+      );
+
+      expect(bossIssues, '[H3A-R2-1 ATTACK A-4b escort] validateBossAndDeathContextIntegrity must return []').toEqual([]);
+      expect(provenanceIssues, '[H3A-R2-1 ATTACK A-4b escort] validateCoreSingleRunProvenance must return []').toEqual([]);
+      expect(res.outcome).toBe('defeat');
+      expect(res.deathContext).not.toBeNull();
+      expect(res.deathContext?.tide).toBe(15);
+      expect(res.deathContext?.turretOverheated).toBe(false);
+      expect(res.deathContext?.throttleTier).toBe(1);
+      expect(res.deathContext?.activeByKind['cinder-dart']).toBeUndefined();
+      expect(res.deathContext?.bossAlive).toBe(true);
+      expect(res.deathContext?.bossDisplayName).toBe('蚀壁冲潮者');
+      expect(res.deathContext?.bossFormIndex).toBe(1);
+      expect(res.deathContext?.bossHpRatio).toBe(1);
+      expect(res.deathContext?.activeAsherCount).toBe(1);
+      expect(res.deathContext?.activeByKind).toEqual({ 'tidebringer-breachfang': 1 });
+      expect(res.seenAshlingKinds['tidebringer-breachfang']).toBe(1);
+      expect(res.unrecognizedAshlingKinds).toEqual([]);
+      expect(res.bossEncounters).toHaveLength(1);
+      expect(res.bossEncounters[0]).toMatchObject({
+        tide: 15,
+        displayName: '蚀壁冲潮者',
+        defeated: false,
+        defeatedTick: null,
+        minHpRatio: 1,
+        maxFormSeen: 1,
+      });
+    }
+
+    // (4b) ATTACK A-4b variant [H3A-R2-1]: Same-tide pre-Boss combat with preAshers=[] (barVisible=false)
+    //      -> same-tide boss_intro (barVisible=true) -> empty defeat (t.ashers=[], barVisible=false, killDelta=0)
+    {
+      const { res, bossIssues, provenanceIssues } = driveR114Sandbox(
+        (s) => {
+          if (s <= 1) {
+            return makeR114TelemetrySnapshot({
+              tick: 1500 + s * 2,
+              tide: 15,
+              devStartTide: 15,
+              phase: 'combat',
+              hp: 40,
+              kills: 10,
+              ashers: [],
+              turret: {
+                id: 'ashrain',
+                heat: 95,
+                maxHeat: 100,
+                overheated: true,
+                throttleTier: 3,
+                throttleLabel: '三档',
+                inRedlineZone: false,
+                redlineDamageBonus: 0,
+                shotsFired: 50,
+              },
+              boss: makeR114ResetBossPresentation(),
+            });
+          }
+          if (s === 2) {
+            return makeR114TelemetrySnapshot({
+              tick: 1504,
+              tide: 15,
+              devStartTide: 15,
+              phase: 'boss_intro',
+              hp: 40,
+              kills: 10,
+              ashers: [],
+              turret: {
+                id: 'ashrain',
+                heat: 15,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 1,
+                throttleLabel: '一档',
+                inRedlineZone: false,
+                redlineDamageBonus: 0,
+                shotsFired: 50,
+              },
+              boss: {
+                warningActive: false,
+                barVisible: true,
+                displayName: '蚀壁冲潮者',
+                formIndex: 1,
+                formLabel: '一阶',
+                hpRatio: 1,
+                visualRadius: 44,
+                fullyInFrame: true,
+                scrapCount: 0,
+                deathFxActive: false,
+              },
+            });
+          }
+          return makeR114TelemetrySnapshot({
+            tick: 1506 + (s - 3) * 2,
+            tide: 15,
+            devStartTide: 15,
+            phase: 'defeat',
+            hp: 0,
+            kills: 10,
+            ashers: [],
+            turret: {
+              id: 'ashrain',
+              heat: 10,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              throttleLabel: '一档',
+              inRedlineZone: false,
+              redlineDamageBonus: 0,
+              shotsFired: 50,
+            },
+            boss: makeR114ResetBossPresentation(),
+            meta: {
+              ash: 100,
+              totalAshEarned: 100,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 6,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: 100,
+              settlementOpen: true,
+              settlementRollMs: s >= 5 ? 900 : 0,
+              settlementRollComplete: s >= 5,
+            },
+          });
+        },
+        15,
+        'h3a-r2-1-attack-a4b-same-tide-preboss-empty-0kill',
+      );
+
+      expect(bossIssues, '[H3A-R2-1 ATTACK A-4b empty] validateBossAndDeathContextIntegrity must return []').toEqual([]);
+      expect(provenanceIssues, '[H3A-R2-1 ATTACK A-4b empty] validateCoreSingleRunProvenance must return []').toEqual([]);
+      expect(res.outcome).toBe('defeat');
+      expect(res.deathContext).not.toBeNull();
+      expect(res.deathContext?.tide).toBe(15);
+      expect(res.deathContext?.turretOverheated).toBe(false);
+      expect(res.deathContext?.throttleTier).toBe(1);
+      expect(res.deathContext?.bossAlive).toBe(true);
+      expect(res.deathContext?.bossDisplayName).toBe('蚀壁冲潮者');
+      expect(res.deathContext?.bossFormIndex).toBe(1);
+      expect(res.deathContext?.bossHpRatio).toBe(1);
+      expect(res.deathContext?.activeAsherCount).toBe(1);
+      expect(res.deathContext?.activeByKind).toEqual({ 'tidebringer-breachfang': 1 });
+      expect(res.seenAshlingKinds['tidebringer-breachfang']).toBe(1);
+      expect(res.unrecognizedAshlingKinds).toEqual([]);
+      expect(res.bossEncounters).toHaveLength(1);
+      expect(res.bossEncounters[0]).toMatchObject({
+        tide: 15,
+        displayName: '蚀壁冲潮者',
+        defeated: false,
+        defeatedTick: null,
+        minHpRatio: 1,
+        maxFormSeen: 1,
+      });
+    }
+
+    // (4c) ATTACK A-4b companion [H3A-R2-1]: Same-tide pre-Boss combat (preAshers=[escort], barVisible=false)
+    //      -> same-tide boss_intro (barVisible=true) -> empty defeat with killDelta=1 (real first-frame Boss kill):
+    //      prevBossCount=0 -> needed=Math.max(1,0)=1 -> emptyDefeatBossKilled=true, cleanly closes Boss encounter
+    {
+      const tide15PreBossEscort = makeR114AsherSnapshot({
+        id: 115003,
+        kind: 'cinder-dart',
+        simY: 790,
+        hp: 30,
+        maxHp: 30,
+      });
+      const { res, bossIssues, provenanceIssues } = driveR114Sandbox(
+        (s) => {
+          if (s <= 1) {
+            return makeR114TelemetrySnapshot({
+              tick: 1500 + s * 2,
+              tide: 15,
+              devStartTide: 15,
+              phase: 'combat',
+              hp: 40,
+              kills: 10,
+              ashers: [tide15PreBossEscort],
+              boss: makeR114ResetBossPresentation(),
+            });
+          }
+          if (s === 2) {
+            return makeR114TelemetrySnapshot({
+              tick: 1504,
+              tide: 15,
+              devStartTide: 15,
+              phase: 'boss_intro',
+              hp: 40,
+              kills: 10,
+              ashers: [],
+              boss: {
+                warningActive: false,
+                barVisible: true,
+                displayName: '蚀壁冲潮者',
+                formIndex: 1,
+                formLabel: '一阶',
+                hpRatio: 1,
+                visualRadius: 44,
+                fullyInFrame: true,
+                scrapCount: 0,
+                deathFxActive: false,
+              },
+            });
+          }
+          return makeR114TelemetrySnapshot({
+            tick: 1506 + (s - 3) * 2,
+            tide: 15,
+            devStartTide: 15,
+            phase: 'defeat',
+            hp: 0,
+            kills: 11,
+            ashers: [],
+            boss: makeR114ResetBossPresentation(),
+            meta: {
+              ash: 100,
+              totalAshEarned: 100,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 6,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: 100,
+              settlementOpen: true,
+              settlementRollMs: s >= 5 ? 900 : 0,
+              settlementRollComplete: s >= 5,
+            },
+          });
+        },
+        15,
+        'h3a-r2-1-attack-a4b-same-tide-preboss-first-frame-kill',
+      );
+
+      expect(res.outcome).toBe('defeat');
+      expect(res.deathContext?.tide).toBe(15);
+      expect(res.deathContext?.bossAlive).toBe(false);
+      expect(res.deathContext?.bossDisplayName).toBeNull();
+      expect(res.deathContext?.bossHpRatio).toBeNull();
+      expect(res.deathContext?.activeAsherCount).toBe(0);
+      expect(res.deathContext?.activeByKind).toEqual({});
+      expect(res.bossEncounters).toHaveLength(1);
+      expect(res.bossEncounters[0]).toMatchObject({
+        tide: 15,
+        displayName: '蚀壁冲潮者',
+        defeated: true,
+        defeatedTick: 1506,
+        minHpRatio: 0,
+      });
+      expect(bossIssues).toEqual([]);
+      expect(provenanceIssues).toEqual([]);
+    }
+  });
+
+  it('[R114-2 Case B] unifies seenAsherIds and live Boss detection when bossEncounterMap was created via barVisible before boss.id entered seenAsherIds', () => {
+    // (B1) Frame t-1 has barVisible=true + [seenEscort] (boss.id NOT yet in seenAsherIds);
+    //      defeat frame t has reset bossPresentation + [seenEscort, unseenLiveBoss].
+    {
+      const seenEscort = makeR114AsherSnapshot({
+        id: 114101,
+        kind: 'cinder-dart',
+        simY: 820,
+        hp: 30,
+        maxHp: 30,
+      });
+      const unseenLiveBoss = makeR114AsherSnapshot({
+        id: 114102,
+        kind: 'tidebringer-breachfang',
+        name: '蚀壁冲潮者',
+        isBoss: true,
+        formIndex: 1,
+        simY: 700,
+        hp: 780,
+        maxHp: 1000,
+      });
+      const { res, bossIssues, provenanceIssues } = driveR114Sandbox(
+        (s) => {
+          const isDefeat = s >= 3;
+          return makeR114TelemetrySnapshot({
+            tick: 300 + s * 2,
+            tide: 15,
+            devStartTide: 15,
+            phase: isDefeat ? 'defeat' : 'combat',
+            hp: isDefeat ? 0 : 12,
+            ashers: isDefeat ? [seenEscort, unseenLiveBoss] : [seenEscort],
+            boss: isDefeat
+              ? makeR114ResetBossPresentation()
+              : {
+                  warningActive: false,
+                  barVisible: true,
+                  displayName: '蚀壁冲潮者',
+                  formIndex: 1,
+                  formLabel: '一阶',
+                  hpRatio: 0.85,
+                  visualRadius: 44,
+                  fullyInFrame: true,
+                  scrapCount: 0,
+                  deathFxActive: false,
+                },
+            meta: {
+              ash: 100,
+              totalAshEarned: 100,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 6,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: 100,
+              settlementOpen: isDefeat,
+              settlementRollMs: s >= 5 ? 900 : 0,
+              settlementRollComplete: s >= 5,
+            },
+          });
+        },
+        15,
+        'r114-2-case-b1-escort-plus-unseen-boss',
+      );
+
+      expect(res.outcome).toBe('defeat');
+      expect(res.deathContext?.bossAlive).toBe(true);
+      expect(res.deathContext?.bossDisplayName).toBe('蚀壁冲潮者');
+      expect(res.deathContext?.bossHpRatio).toBeCloseTo(0.78, 4);
+      expect(res.deathContext?.activeByKind).toEqual({
+        'cinder-dart': 1,
+        'tidebringer-breachfang': 1,
+      });
+      expect(res.seenAshlingKinds['tidebringer-breachfang']).toBe(1);
+      expect(res.bossEncounters).toHaveLength(1);
+      expect(res.bossEncounters[0]).toMatchObject({
+        tide: 15,
+        displayName: '蚀壁冲潮者',
+        defeated: false,
+        minHpRatio: 0.78,
+      });
+      expect(bossIssues, '[R114-2 Case B1] validateBossAndDeathContextIntegrity must return []').toEqual([]);
+      expect(provenanceIssues, '[R114-2 Case B1] validateCoreSingleRunProvenance must return []').toEqual([]);
+    }
+
+    // (B2) Defeat frame contains ONLY the unseen live Boss (no other seen escorts) after barVisible=true on t-1
+    {
+      const breachingEscort = makeR114AsherSnapshot({
+        id: 114103,
+        kind: 'cinder-dart',
+        simY: 822,
+        hp: 30,
+        maxHp: 30,
+      });
+      const unseenOnlyBoss = makeR114AsherSnapshot({
+        id: 114104,
+        kind: 'tidebringer-ashencrown',
+        name: '终烬执潮者',
+        isBoss: true,
+        formIndex: 2,
+        simY: 740,
+        hp: 540,
+        maxHp: 1000,
+      });
+      const { res, bossIssues, provenanceIssues } = driveR114Sandbox(
+        (s) => {
+          const isDefeat = s >= 3;
+          return makeR114TelemetrySnapshot({
+            tick: 400 + s * 2,
+            tide: 20,
+            devStartTide: 20,
+            phase: isDefeat ? 'defeat' : 'combat',
+            hp: isDefeat ? 0 : 10,
+            ashers: isDefeat ? [unseenOnlyBoss] : [breachingEscort],
+            boss: isDefeat
+              ? makeR114ResetBossPresentation()
+              : {
+                  warningActive: false,
+                  barVisible: true,
+                  displayName: '终烬执潮者',
+                  formIndex: 2,
+                  formLabel: '二阶',
+                  hpRatio: 0.6,
+                  visualRadius: 48,
+                  fullyInFrame: true,
+                  scrapCount: 0,
+                  deathFxActive: false,
+                },
+            meta: {
+              ash: 100,
+              totalAshEarned: 100,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 6,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: 100,
+              settlementOpen: isDefeat,
+              settlementRollMs: s >= 5 ? 900 : 0,
+              settlementRollComplete: s >= 5,
+            },
+          });
+        },
+        20,
+        'r114-2-case-b2-unseen-boss-only',
+      );
+
+      expect(res.outcome).toBe('defeat');
+      expect(res.deathContext?.bossAlive).toBe(true);
+      expect(res.deathContext?.bossDisplayName).toBe('终烬执潮者');
+      expect(res.deathContext?.bossFormIndex).toBe(2);
+      expect(res.deathContext?.bossHpRatio).toBeCloseTo(0.54, 4);
+      expect(res.deathContext?.activeAsherCount).toBe(1);
+      expect(res.deathContext?.activeByKind).toEqual({ 'tidebringer-ashencrown': 1 });
+      expect(res.seenAshlingKinds['tidebringer-ashencrown']).toBe(1);
+      expect(res.bossEncounters).toHaveLength(1);
+      expect(res.bossEncounters[0]).toMatchObject({
+        tide: 20,
+        displayName: '终烬执潮者',
+        defeated: false,
+        minHpRatio: 0.54,
+        maxFormSeen: 2,
+      });
+      expect(bossIssues, '[R114-2 Case B2] validateBossAndDeathContextIntegrity must return []').toEqual([]);
+      expect(provenanceIssues, '[R114-2 Case B2] validateCoreSingleRunProvenance must return []').toEqual([]);
+    }
+
+    // (B3) Negative control: no prior measured Boss encounter on this tide -> stray defeat-frame Boss stays excluded
+    {
+      const seenEscort = makeR114AsherSnapshot({
+        id: 114105,
+        kind: 'cinder-dart',
+        simY: 820,
+        hp: 30,
+        maxHp: 30,
+      });
+      const strayBoss = makeR114AsherSnapshot({
+        id: 114106,
+        kind: 'tidebringer-ironspine',
+        name: '铁脊执潮者',
+        isBoss: true,
+        formIndex: 1,
+        simY: 700,
+        hp: 900,
+        maxHp: 1000,
+      });
+      const { res, bossIssues, provenanceIssues } = driveR114Sandbox(
+        (s) => {
+          const isDefeat = s >= 3;
+          return makeR114TelemetrySnapshot({
+            tick: 500 + s * 2,
+            tide: 5,
+            devStartTide: 5,
+            phase: isDefeat ? 'defeat' : 'combat',
+            hp: isDefeat ? 0 : 10,
+            ashers: isDefeat ? [seenEscort, strayBoss] : [seenEscort],
+            boss: makeR114ResetBossPresentation(),
+            meta: {
+              ash: 100,
+              totalAshEarned: 100,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 6,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: 100,
+              settlementOpen: isDefeat,
+              settlementRollMs: s >= 5 ? 900 : 0,
+              settlementRollComplete: s >= 5,
+            },
+          });
+        },
+        5,
+        'r114-2-case-b3-stray-boss-excluded',
+      );
+
+      expect(res.outcome).toBe('defeat');
+      expect(res.bossEncountered).toBe(false);
+      expect(res.bossEncounters).toEqual([]);
+      expect(res.deathContext?.bossAlive).toBe(false);
+      expect(res.deathContext?.activeByKind).toEqual({ 'cinder-dart': 1 });
+      expect(res.seenAshlingKinds['tidebringer-ironspine']).toBeUndefined();
+      expect(bossIssues).toEqual([]);
+      expect(provenanceIssues).toEqual([]);
     }
   });
 });

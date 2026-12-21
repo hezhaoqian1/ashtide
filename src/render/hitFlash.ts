@@ -99,6 +99,7 @@ export class HitFlashController {
   private clockMs = 0;
   private pendingRebaseShiftMs = 0;
   private pruneMaxValidClockMs = 0;
+  private liveCountScratch = 0;
 
   private readonly rebaseLastTrigger = (triggerTime: number, targetId: string): void => {
     this.lastTriggerMs.set(targetId, triggerTime - this.pendingRebaseShiftMs);
@@ -152,6 +153,12 @@ export class HitFlashController {
   private readonly recountBrightActive = (entry: HitFlashEntry): void => {
     if (entry.peakScale > 0.5) {
       this.brightActiveCount += 1;
+    }
+  };
+
+  private readonly countLiveEntry = (entry: HitFlashEntry): void => {
+    if (!isCorruptedOrExpiredEntry(entry)) {
+      this.liveCountScratch += 1;
     }
   };
 
@@ -646,6 +653,11 @@ export class HitFlashController {
   }
 
   get activeCount(): number {
-    return this.entries.size;
+    if (this.entries.size === 0) {
+      return 0;
+    }
+    this.liveCountScratch = 0;
+    this.entries.forEach(this.countLiveEntry);
+    return this.liveCountScratch;
   }
 }

@@ -32,15 +32,12 @@ function addUniform (renderer, program, uniforms, key, stale)
 
     if (location !== null)
     {
-        if (hasOwn(uniforms, key))
-        {
-            var existing = uniforms[key];
+        var existing = hasOwn(uniforms, key) && uniforms[key];
 
-            if (existing && existing.location && existing.location !== location)
-            {
-                stale.push(existing.location);
-                existing.location = null;
-            }
+        if (existing && existing.location && existing.location !== location)
+        {
+            stale.push(existing.location);
+            existing.location = null;
         }
 
         uniforms[key] = {
@@ -55,32 +52,54 @@ function addUniform (renderer, program, uniforms, key, stale)
     }
 }
 
+function callUniform (gl, u)
+{
+    var loc = u.location.webGLUniformLocation;
+
+    if (u.arity === 2) u.setter.call(gl, loc, u.value1, u.value2);
+    else u.setter.call(gl, loc, u.value1);
+}
+
+function setUniform (s, arity, setter, name, v1, v2, skip)
+{
+    var uniforms = s.uniforms;
+
+    if (!uniforms || !hasOwn(uniforms, name)) return s;
+
+    var u = uniforms[name];
+
+    if (skip || u.value1 !== v1 || (arity === 2 && u.value2 !== v2))
+    {
+        u.setter = setter;
+        u.arity = arity;
+        u.value1 = v1;
+        if (arity === 2) u.value2 = v2;
+
+        s.renderer.setProgram(s.program);
+        callUniform(s.gl, u);
+        s.pipeline.currentShader = s;
+    }
+
+    return s;
+}
+
 function deleteUniformLocations (renderer, oldUniforms, liveUniforms, stale, g)
 {
     var skip = new Set();
-    var k;
     var u;
 
     if (liveUniforms)
     {
-        for (k of Object.keys(liveUniforms))
-        {
-            if ((u = liveUniforms[k]) && u.location)
-            {
-                skip.add(u.location);
-            }
-        }
+        for (u of Object.values(liveUniforms)) if (u && u.location) skip.add(u.location);
     }
 
     if (oldUniforms)
     {
-        for (k of Object.keys(oldUniforms))
+        for (u of Object.values(oldUniforms))
         {
-            if ((u = oldUniforms[k]) && u.location)
+            if (u && u.location)
             {
-                if (!stale) { stale = []; }
-
-                stale.push(u.location);
+                (stale || (stale = [])).push(u.location);
                 u.location = null;
             }
         }
@@ -126,15 +145,7 @@ var WebGLShader = new Class({
         }
         catch (err)
         {
-            try
-            {
-                s.destroy();
-            }
-            catch (_e)
-            {
-                // Preserve original constructor error.
-            }
-
+            try { s.destroy(); } catch (_e) {}
             throw err;
         }
     },
@@ -177,61 +188,34 @@ var WebGLShader = new Class({
 
     bind (setAttributes, flush)
     {
-        if (setAttributes === undefined) { setAttributes = false; }
-        if (flush === undefined) { flush = false; }
-
-        if (flush)
-        {
-            this.pipeline.flush();
-        }
-
+        if (flush) this.pipeline.flush();
         this.renderer.setProgram(this.program);
-
-        if (setAttributes)
-        {
-            this.setAttribPointers();
-        }
-
+        if (setAttributes) this.setAttribPointers();
         return this;
     },
 
     rebind ()
     {
-        if (!this.renderer || !this.program)
-        {
-            return this;
-        }
-
+        if (!this.renderer || !this.program) return this;
         this.renderer.setProgram(this.program);
         this.setAttribPointers(true);
-
         return this;
     },
 
     setAttribPointers (reset)
     {
-        if (reset === undefined) { reset = false; }
-
         var gl = this.gl;
         var renderer = this.renderer;
         var vertexSize = this.vertexSize;
         var attributes = this.attributes;
         var program = this.program;
 
-        if (!program || !gl || !renderer || !attributes)
-        {
-            return this;
-        }
+        if (!program || !gl || !renderer || !attributes) return this;
 
-        for (var i = 0; i < attributes.length; i++)
+        for (var element of attributes)
         {
-            var element = attributes[i];
-            var size = element.size;
-            var type = element.type;
-            var offset = element.offset;
-            var enabled = element.enabled;
             var location = element.location;
-            var normalized = Boolean(element.normalized);
+            var ptrLoc = null;
 
             if (reset)
             {
@@ -247,31 +231,30 @@ var WebGLShader = new Class({
                 if (attribLocation && attribLocation.webGLAttribLocation >= 0)
                 {
                     element.location = attribLocation;
-                    gl.enableVertexAttribArray(attribLocation.webGLAttribLocation);
-                    gl.vertexAttribPointer(attribLocation.webGLAttribLocation, size, type, normalized, vertexSize, offset);
-
-                    element.enabled = true;
+                    gl.enableVertexAttribArray(ptrLoc = attribLocation.webGLAttribLocation);
                 }
                 else
                 {
-                    if (attribLocation)
-                    {
-                        renderer.deleteAttribLocation(attribLocation);
-                    }
-
+                    if (attribLocation) renderer.deleteAttribLocation(attribLocation);
                     element.enabled = false;
                     element.location = -1;
                 }
             }
-            else if (enabled)
+            else if (element.enabled)
             {
-                gl.vertexAttribPointer(location.webGLAttribLocation, size, type, normalized, vertexSize, offset);
+                ptrLoc = location.webGLAttribLocation;
             }
             else if (location !== -1 && location.webGLAttribLocation > -1)
             {
                 gl.disableVertexAttribArray(location.webGLAttribLocation);
                 renderer.deleteAttribLocation(location);
                 element.location = -1;
+            }
+
+            if (ptrLoc !== null)
+            {
+                gl.vertexAttribPointer(ptrLoc, element.size, element.type, Boolean(element.normalized), vertexSize, element.offset);
+                if (reset) element.enabled = true;
             }
         }
 
@@ -284,10 +267,7 @@ var WebGLShader = new Class({
         var renderer = this.renderer;
         var program = this.program;
 
-        if (!program || !program.webGLProgram || !gl || !renderer)
-        {
-            return this;
-        }
+        if (!program || !program.webGLProgram || !gl || !renderer) return this;
 
         var totalUniforms = gl.getProgramParameter(program.webGLProgram, gl.ACTIVE_UNIFORMS);
         var prevUniforms = this.uniforms;
@@ -303,10 +283,7 @@ var WebGLShader = new Class({
             {
                 var info = gl.getActiveUniform(program.webGLProgram, i);
 
-                if (!info)
-                {
-                    continue;
-                }
+                if (!info) continue;
 
                 var name = info.name;
                 addUniform(renderer, program, uniforms, name, stale);
@@ -316,11 +293,7 @@ var WebGLShader = new Class({
                 if (struct > 0)
                 {
                     var baseName = name.substring(0, struct);
-
-                    if (!hasOwn(uniforms, baseName))
-                    {
-                        addUniform(renderer, program, uniforms, baseName, stale);
-                    }
+                    if (!hasOwn(uniforms, baseName)) addUniform(renderer, program, uniforms, baseName, stale);
                 }
             }
         }
@@ -343,30 +316,13 @@ var WebGLShader = new Class({
         var gl = this.gl;
         var uniforms = this.uniforms;
 
-        if (!this.program || !this.renderer || !gl || !uniforms)
-        {
-            return;
-        }
+        if (!this.program || !this.renderer || !gl || !uniforms) return;
 
         this.renderer.setProgram(this.program);
 
-        for (var name in uniforms)
+        for (var uniform of Object.values(uniforms))
         {
-            if (!hasOwn(uniforms, name)) { continue; }
-
-            var uniform = uniforms[name];
-
-            if (uniform.setter)
-            {
-                if (uniform.arity === 2)
-                {
-                    uniform.setter.call(gl, uniform.location.webGLUniformLocation, uniform.value1, uniform.value2);
-                }
-                else
-                {
-                    uniform.setter.call(gl, uniform.location.webGLUniformLocation, uniform.value1);
-                }
-            }
+            if (uniform.setter) callUniform(gl, uniform);
         }
     },
 
@@ -382,7 +338,6 @@ var WebGLShader = new Class({
         if (uniforms && hasOwn(uniforms, name))
         {
             var uniform = uniforms[name];
-
             uniform.setter = uniform.value1 = uniform.value2 = uniform.value3 = uniform.value4 = null;
         }
 
@@ -391,57 +346,12 @@ var WebGLShader = new Class({
 
     setUniform1 (setter, name, value1, skipCheck)
     {
-        var uniforms = this.uniforms;
-
-        if (!uniforms || !hasOwn(uniforms, name))
-        {
-            return this;
-        }
-
-        var uniform = uniforms[name];
-
-        if (skipCheck || uniform.value1 !== value1)
-        {
-            uniform.setter = setter;
-            uniform.arity = 1;
-            uniform.value1 = value1;
-
-            this.renderer.setProgram(this.program);
-
-            setter.call(this.gl, uniform.location.webGLUniformLocation, value1);
-
-            this.pipeline.currentShader = this;
-        }
-
-        return this;
+        return setUniform(this, 1, setter, name, value1, 0, skipCheck);
     },
 
     setUniform2 (setter, name, value1, value2, skipCheck)
     {
-        var uniforms = this.uniforms;
-
-        if (!uniforms || !hasOwn(uniforms, name))
-        {
-            return this;
-        }
-
-        var uniform = uniforms[name];
-
-        if (skipCheck || uniform.value1 !== value1 || uniform.value2 !== value2)
-        {
-            uniform.setter = setter;
-            uniform.arity = 2;
-            uniform.value1 = value1;
-            uniform.value2 = value2;
-
-            this.renderer.setProgram(this.program);
-
-            setter.call(this.gl, uniform.location.webGLUniformLocation, value1, value2);
-
-            this.pipeline.currentShader = this;
-        }
-
-        return this;
+        return setUniform(this, 2, setter, name, value1, value2, skipCheck);
     },
 
     set2f (name, x, y)
@@ -472,10 +382,7 @@ var WebGLShader = new Class({
         var renderer = s.renderer;
         var newProgram = renderer.createProgram(vertSrc, fragSrc);
 
-        if (!newProgram)
-        {
-            return s;
-        }
+        if (!newProgram) return s;
 
         var oldUniforms = s.uniforms;
         var oldProgram = s.program;
@@ -488,13 +395,9 @@ var WebGLShader = new Class({
 
         deleteUniformLocations(renderer, oldUniforms, null, null, g);
 
-        if (oldProgram && oldProgram !== newProgram)
-        {
-            g.run(renderer.deleteProgram, renderer, oldProgram);
-        }
-
-        if (s.renderer) { g.run(s.createUniforms, s); }
-        if (s.renderer) { g.run(s.rebind, s); }
+        if (oldProgram && oldProgram !== newProgram) g.run(renderer.deleteProgram, renderer, oldProgram);
+        if (s.renderer) g.run(s.createUniforms, s);
+        if (s.renderer) g.run(s.rebind, s);
 
         g.rethrow();
 
@@ -506,10 +409,7 @@ var WebGLShader = new Class({
         var s = this;
         var renderer = s.renderer;
 
-        if (s._destroying || !renderer)
-        {
-            return;
-        }
+        if (s._destroying || !renderer) return;
 
         s._destroying = true;
 
@@ -519,11 +419,9 @@ var WebGLShader = new Class({
         {
             deleteUniformLocations(renderer, s.uniforms, null, null, g);
 
-            var attributes = s.attributes;
-
-            if (attributes)
+            if (s.attributes)
             {
-                for (var attr of attributes)
+                for (var attr of s.attributes)
                 {
                     if (attr && attr.location && attr.location !== -1)
                     {
@@ -532,10 +430,7 @@ var WebGLShader = new Class({
                 }
             }
 
-            if (s.program)
-            {
-                g.run(renderer.deleteProgram, renderer, s.program);
-            }
+            if (s.program) g.run(renderer.deleteProgram, renderer, s.program);
         }
         finally
         {

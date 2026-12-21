@@ -123,6 +123,7 @@ const MORTAR_BURN_DURATION_MS = 2400;
 const MORTAR_BURN_TICK_INTERVAL_MS = 250;
 const MORTAR_MAX_BURN_TICKS_PER_STEP = 4;
 const MAX_BURN_TICK_ACCUM_MS = MORTAR_BURN_TICK_INTERVAL_MS * MORTAR_MAX_BURN_TICKS_PER_STEP;
+const MAX_BURN_ZONE_REMAINING_MS = 1e6;
 const MAX_SHOWCASE_ELAPSED_MS = 1e12;
 const MAX_SHOWCASE_FIRE_COOLDOWN_MS = 60_000;
 const BLADE_HOVER_DURATION_MS = 450;
@@ -664,19 +665,90 @@ function slotExpiryFrac(ageMs: number, durMs: number): number {
     : Number.POSITIVE_INFINITY;
 }
 
+function finiteOrderOrNegInf(order: number): number {
+  return Number.isFinite(order) ? order : Number.NEGATIVE_INFINITY;
+}
+
+function isValidBurnZone(z: ShowcaseBurnZone): boolean {
+  return (
+    Number.isFinite(z.remainingMs) &&
+    z.remainingMs > 0 &&
+    z.remainingMs <= MAX_BURN_ZONE_REMAINING_MS &&
+    Number.isFinite(z.x) &&
+    Number.isFinite(z.y) &&
+    Number.isFinite(z.radius) &&
+    z.radius > 0 &&
+    Number.isFinite(z.maxTicks) &&
+    z.maxTicks > 0 &&
+    z.maxTicks <= MAX_BURN_ZONE_REMAINING_MS &&
+    Number.isFinite(z.burnDps) &&
+    z.burnDps >= 0
+  );
+}
+
+function burnZoneEvictionKey(z: ShowcaseBurnZone): number {
+  return isValidBurnZone(z) ? z.remainingMs : Number.NEGATIVE_INFINITY;
+}
+
+function isValidProjectileSlot(p: ShowcaseProjectile): boolean {
+  if (!isValidShowcaseSlotTiming(p.ageMs, p.maxAgeMs)) return false;
+  if (p.delivery === 'delayed_mortar') {
+    return (
+      isValidShowcaseSlotTiming(p.ageMs, p.fuseDurationMs) &&
+      Number.isFinite(p.originX) &&
+      Number.isFinite(p.originY) &&
+      Number.isFinite(p.targetX) &&
+      Number.isFinite(p.targetY) &&
+      Number.isFinite(p.blastRadius) &&
+      p.blastRadius > 0
+    );
+  }
+  if (p.delivery === 'returning_blade') {
+    if (p.bladePhase === 'outbound') {
+      return (
+        Number.isFinite(p.x) &&
+        Number.isFinite(p.y) &&
+        Number.isFinite(p.targetX) &&
+        Number.isFinite(p.targetY)
+      );
+    }
+    if (p.bladePhase === 'hover') {
+      return (
+        Number.isFinite(p.hoverRemainingMs) &&
+        p.hoverRemainingMs > 0 &&
+        Number.isFinite(p.x) &&
+        Number.isFinite(p.y)
+      );
+    }
+    return (
+      p.hasReturnArc &&
+      Number.isFinite(p.returnArc.durationMs) &&
+      p.returnArc.durationMs > 0 &&
+      isValidShowcaseSlotTiming(p.returnArc.progress, 1)
+    );
+  }
+  return (
+    p.x - p.radius >= LANE_LEFT &&
+    p.x + p.radius <= LANE_RIGHT &&
+    p.y - p.radius >= LANE_TOP &&
+    p.y + p.radius <= LANE_BOTTOM
+  );
+}
+
 function findMostExpiredSlotIndex<
   T extends { readonly ageMs: number; readonly durationMs: number; readonly spawnOrder: number },
 >(list: readonly T[]): number {
   let evictIdx = 0;
   let best = list[0]!;
   let maxFrac = slotExpiryFrac(best.ageMs, best.durationMs);
-  let bestOrder = best.spawnOrder;
+  let bestOrder = finiteOrderOrNegInf(best.spawnOrder);
   for (let i = 1; i < list.length; i += 1) {
     const item = list[i]!;
     const frac = slotExpiryFrac(item.ageMs, item.durationMs);
-    if (frac > maxFrac || (frac === maxFrac && item.spawnOrder < bestOrder)) {
+    const order = finiteOrderOrNegInf(item.spawnOrder);
+    if (frac > maxFrac || (frac === maxFrac && order < bestOrder)) {
       maxFrac = frac;
-      bestOrder = item.spawnOrder;
+      bestOrder = order;
       evictIdx = i;
     }
   }
@@ -892,6 +964,35 @@ function mapViewList<TSrc, TDst>(
     const slot = createSlot();
     writeSlot(slot, src[i]!);
     out[i] = slot;
+  }
+  return out;
+}
+
+function syncBurnZoneViews(
+  src: readonly ShowcaseBurnZone[],
+  outArr: MutableView<BurnZoneSnapshot>[],
+  pool: MutableView<BurnZoneSnapshot>[],
+): void {
+  let write = 0;
+  for (let i = 0; i < src.length; i += 1) {
+    const z = src[i]!;
+    if (!isValidBurnZone(z)) continue;
+    let slot = pool[write];
+    if (slot === undefined) { slot = createBurnZoneSlot(); pool[write] = slot; }
+    writeBurnZoneSnapshot(slot, z);
+    outArr[write++] = slot;
+  }
+  outArr.length = write;
+}
+
+function mapBurnZoneViews(src: readonly ShowcaseBurnZone[]): MutableView<BurnZoneSnapshot>[] {
+  const out: MutableView<BurnZoneSnapshot>[] = [];
+  for (let i = 0; i < src.length; i += 1) {
+    const z = src[i]!;
+    if (!isValidBurnZone(z)) continue;
+    const slot = createBurnZoneSlot();
+    writeBurnZoneSnapshot(slot, z);
+    out.push(slot);
   }
   return out;
 }
@@ -1310,6 +1411,7 @@ export class TurretShowcaseController {
       this.stepRings(0);
       this.stepSparks(0, 0);
       this.stepHitPopups(0, 0);
+      this.stepBurnZones(0, outCues);
       this.stepProjectiles(0, 0, outCues);
       return outCues;
     }
@@ -1396,7 +1498,7 @@ export class TurretShowcaseController {
     out.elapsedMs = sanitizeShowcaseScalarTimerMs(this.elapsedMs, MAX_SHOWCASE_ELAPSED_MS);
     syncViewList(this.dummies, out.dummies, pools.dummies, createDummySlot, writeDummyView);
     syncViewList(this.projectiles, out.projectiles, pools.projectiles, createProjectileSlot, writeProjectileSnapshot);
-    syncViewList(this.burnZones, out.burnZones, pools.burnZones, createBurnZoneSlot, writeBurnZoneSnapshot);
+    syncBurnZoneViews(this.burnZones, out.burnZones, pools.burnZones);
     syncViewList(this.rings, out.rings, pools.rings, createRingSlot, writeRingView);
     syncViewList(this.sparks, out.sparks, pools.sparks, createSparkSlot, writeSparkView);
     syncViewList(this.hitPopups, out.hitPopups, pools.hitPopups, createHitPopupSlot, writeHitPopupView);
@@ -1414,7 +1516,7 @@ export class TurretShowcaseController {
       elapsedMs: sanitizeShowcaseScalarTimerMs(this.elapsedMs, MAX_SHOWCASE_ELAPSED_MS),
       dummies: mapViewList(this.dummies, createDummySlot, writeDummyView),
       projectiles: mapViewList(this.projectiles, createProjectileSlot, writeProjectileSnapshot),
-      burnZones: mapViewList(this.burnZones, createBurnZoneSlot, writeBurnZoneSnapshot),
+      burnZones: mapBurnZoneViews(this.burnZones),
       rings: mapViewList(this.rings, createRingSlot, writeRingView),
       sparks: mapViewList(this.sparks, createSparkSlot, writeSparkView),
       hitPopups: mapViewList(this.hitPopups, createHitPopupSlot, writeHitPopupView),
@@ -1532,10 +1634,14 @@ export class TurretShowcaseController {
       this.projectiles.push(slot);
     } else {
       let oldestIdx = 0;
-      let oldestOrder = this.projectiles[0]!.spawnOrder;
+      let oldestValid = isValidProjectileSlot(this.projectiles[0]!);
+      let oldestOrder = finiteOrderOrNegInf(this.projectiles[0]!.spawnOrder);
       for (let i = 1; i < this.projectiles.length; i += 1) {
-        const order = this.projectiles[i]!.spawnOrder;
-        if (order < oldestOrder) {
+        const p = this.projectiles[i]!;
+        const valid = isValidProjectileSlot(p);
+        const order = finiteOrderOrNegInf(p.spawnOrder);
+        if ((!valid && oldestValid) || (valid === oldestValid && order < oldestOrder)) {
+          oldestValid = valid;
           oldestOrder = order;
           oldestIdx = i;
         }
@@ -1731,7 +1837,14 @@ export class TurretShowcaseController {
 
       if (keep) {
         if (p.delivery === 'delayed_mortar') {
-          keep = isValidShowcaseSlotTiming(p.ageMs, p.fuseDurationMs);
+          keep =
+            isValidShowcaseSlotTiming(p.ageMs, p.fuseDurationMs) &&
+            Number.isFinite(p.originX) &&
+            Number.isFinite(p.originY) &&
+            Number.isFinite(p.targetX) &&
+            Number.isFinite(p.targetY) &&
+            Number.isFinite(p.blastRadius) &&
+            p.blastRadius > 0;
           if (keep && active) {
             p.ageMs += dtMs;
             const progress = clampRatio01(p.ageMs / p.fuseDurationMs);
@@ -1964,6 +2077,9 @@ export class TurretShowcaseController {
 
   private detonateMortar(p: ShowcaseProjectile, cues: ShowcaseAudioCue[]): void {
     const { targetX: tx, targetY: ty, blastRadius } = p;
+    if (!Number.isFinite(tx) || !Number.isFinite(ty) || !Number.isFinite(blastRadius) || blastRadius <= 0) {
+      return;
+    }
     this.emitMortarDetonateCue(cues, blastRadius);
     this.pushRing(tx, ty, 10, blastRadius + 4, 0.95, COLOR_SPARK_HOT, 3.6, 320);
     this.pushRing(tx, ty, 6, blastRadius * 0.72, 0.85, COLOR_SPARK_KILL, 2.2, 240);
@@ -1992,11 +2108,15 @@ export class TurretShowcaseController {
       this.burnZones.push(slot);
     } else {
       let oldestIdx = 0;
-      let oldest = this.burnZones[0]!;
+      let oldestRem = burnZoneEvictionKey(this.burnZones[0]!);
+      let oldestOrder = finiteOrderOrNegInf(this.burnZones[0]!.spawnOrder);
       for (let i = 1; i < this.burnZones.length; i += 1) {
         const z = this.burnZones[i]!;
-        if (z.remainingMs < oldest.remainingMs || (z.remainingMs === oldest.remainingMs && z.spawnOrder < oldest.spawnOrder)) {
-          oldest = z;
+        const rem = burnZoneEvictionKey(z);
+        const order = finiteOrderOrNegInf(z.spawnOrder);
+        if (rem < oldestRem || (rem === oldestRem && order < oldestOrder)) {
+          oldestRem = rem;
+          oldestOrder = order;
           oldestIdx = i;
         }
       }
@@ -2006,7 +2126,7 @@ export class TurretShowcaseController {
       this.burnZones[lastIdx] = slot;
     }
     slot.x = tx; slot.y = ty; slot.radius = blastRadius;
-    slot.burnDps = p.burnDps; slot.remainingMs = MORTAR_BURN_DURATION_MS; slot.maxTicks = maxTicks;
+    slot.burnDps = finiteNonNeg(p.burnDps); slot.remainingMs = MORTAR_BURN_DURATION_MS; slot.maxTicks = maxTicks;
     slot.spawnOrder = spawnOrder;
   }
 
@@ -2016,16 +2136,18 @@ export class TurretShowcaseController {
     let write = 0;
     for (let i = 0; i < this.burnZones.length; i += 1) {
       const zone = this.burnZones[i]!;
-      if (!Number.isFinite(zone.remainingMs) || zone.remainingMs <= 0) {
-        this.burnZoneFreePool.push(zone);
-        continue;
+      if (isValidBurnZone(zone)) {
+        if (dtMs > 0) zone.remainingMs -= dtMs;
+        if (!(dtMs > 0) || isValidBurnZone(zone)) {
+          this.burnZones[write++] = zone;
+          continue;
+        }
       }
-      zone.remainingMs -= dtMs;
-      if (Number.isFinite(zone.remainingMs) && zone.remainingMs > 0) this.burnZones[write++] = zone;
-      else this.burnZoneFreePool.push(zone);
+      this.burnZoneFreePool.push(zone);
     }
     this.burnZones.length = write;
     if (write === 0) { this.burnTickAccumMs = 0; return; }
+    if (!(dtMs > 0)) return;
 
     this.burnTickAccumMs = sanitizeShowcaseScalarTimerMs(
       this.burnTickAccumMs,

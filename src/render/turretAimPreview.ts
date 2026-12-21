@@ -533,6 +533,7 @@ function fillThickLineStyled(
   x1: number,
   y1: number,
   width: number,
+  backingPad = 0,
 ): void {
   const dx = x1 - x0;
   const dy = y1 - y0;
@@ -540,13 +541,64 @@ function fillThickLineStyled(
   if (!Number.isFinite(len) || !(len > 1e-4) || !Number.isFinite(width) || !(width > 0)) {
     return;
   }
-  const invLen = (width * 0.5) / len;
+  const pad = backingPad > 0 && Number.isFinite(backingPad) ? backingPad : 0;
+  const drawWidth = width + pad;
+  const invLen = (drawWidth * 0.5) / len;
   const nx = -dy * invLen;
   const ny = dx * invLen;
   if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
     return;
   }
-  fillQuad(g, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+  const px0 = x0 + nx;
+  const py0 = y0 + ny;
+  const px1 = x1 + nx;
+  const py1 = y1 + ny;
+  const px2 = x1 - nx;
+  const py2 = y1 - ny;
+  const px3 = x0 - nx;
+  const py3 = y0 - ny;
+  if (pad > 0) {
+    const qMinX = Math.min(px0, px1, px2, px3);
+    const qMaxX = Math.max(px0, px1, px2, px3);
+    const qMinY = Math.min(py0, py1, py2, py3);
+    const qMaxY = Math.max(py0, py1, py2, py3);
+    if (
+      qMaxX <= clipMinX ||
+      qMinX >= clipMaxX ||
+      qMaxY <= clipMinY ||
+      qMinY >= clipMaxY
+    ) {
+      return;
+    }
+    if (
+      qMinX < clipMinX ||
+      qMaxX > clipMaxX ||
+      qMinY < clipMinY ||
+      qMaxY > clipMaxY ||
+      !(2 * len * width > 1e-5)
+    ) {
+      const fgInvLen = (width * 0.5) / len;
+      const fnx = -dy * fgInvLen;
+      const fny = dx * fgInvLen;
+      if (
+        !Number.isFinite(fnx) ||
+        !Number.isFinite(fny) ||
+        clipQuadToActiveBounds(
+          x0 + fnx,
+          y0 + fny,
+          x1 + fnx,
+          y1 + fny,
+          x1 - fnx,
+          y1 - fny,
+          x0 - fnx,
+          y0 - fny,
+        ) < 3
+      ) {
+        return;
+      }
+    }
+  }
+  fillQuad(g, px0, py0, px1, py1, px2, py2, px3, py3);
 }
 
 /**
@@ -661,9 +713,10 @@ function fillClippedThickLineStyled(
   clipMaxX: number,
   clipMinY: number,
   clipMaxY: number,
+  backingPad = 0,
 ): void {
   if (clipSegToRect(x0, y0, x1, y1, clipMinX, clipMaxX, clipMinY, clipMaxY)) {
-    fillThickLineStyled(g, clipSegX0, clipSegY0, clipSegX1, clipSegY1, width);
+    fillThickLineStyled(g, clipSegX0, clipSegY0, clipSegX1, clipSegY1, width, backingPad);
   }
 }
 
@@ -679,6 +732,7 @@ function fillClippedPolyRing(
   clipMaxX: number,
   clipMinY: number,
   clipMaxY: number,
+  backingPad = 0,
 ): void {
   if (!(r > 0) || !(width > 0)) {
     return;
@@ -707,7 +761,7 @@ function fillClippedPolyRing(
         clipMaxY,
       )
     ) {
-      fillThickLineStyled(g, clipSegX0, clipSegY0, clipSegX1, clipSegY1, width);
+      fillThickLineStyled(g, clipSegX0, clipSegY0, clipSegX1, clipSegY1, width, backingPad);
     }
   }
 }
@@ -721,6 +775,7 @@ function fillDashedArcStyled(
   endAngle: number,
   dashCount: number,
   width: number,
+  backingPad = 0,
 ): void {
   if (!(r > 0) || !(width > 0) || dashCount < 1) {
     return;
@@ -731,9 +786,14 @@ function fillDashedArcStyled(
   }
   const slotSpan = span / dashCount;
   const dashRatio = 0.62;
-  const halfW = width * 0.5;
+  const pad = backingPad > 0 && Number.isFinite(backingPad) ? backingPad : 0;
+  const halfW = (width + pad) * 0.5;
   const innerR = Math.max(0.5, r - halfW);
   const outerR = r + halfW;
+  const fgHalfW = width * 0.5;
+  const fgInnerR = Math.max(0.5, r - fgHalfW);
+  const fgOuterR = r + fgHalfW;
+  const tinyArc = !(Math.abs(slotSpan) * r * width > 1e-3);
 
   for (let i = 0; i < dashCount; i += 1) {
     const a0 = startAngle + (i + (1 - dashRatio) * 0.5) * slotSpan;
@@ -742,17 +802,51 @@ function fillDashedArcStyled(
     const s0 = Math.sin(a0);
     const c1 = Math.cos(a1);
     const s1 = Math.sin(a1);
-    fillQuad(
-      g,
-      cx + c0 * innerR,
-      cy + s0 * innerR,
-      cx + c0 * outerR,
-      cy + s0 * outerR,
-      cx + c1 * outerR,
-      cy + s1 * outerR,
-      cx + c1 * innerR,
-      cy + s1 * innerR,
-    );
+    const px0 = cx + c0 * innerR;
+    const py0 = cy + s0 * innerR;
+    const px1 = cx + c0 * outerR;
+    const py1 = cy + s0 * outerR;
+    const px2 = cx + c1 * outerR;
+    const py2 = cy + s1 * outerR;
+    const px3 = cx + c1 * innerR;
+    const py3 = cy + s1 * innerR;
+    if (pad > 0) {
+      const qMinX = Math.min(px0, px1, px2, px3);
+      const qMaxX = Math.max(px0, px1, px2, px3);
+      const qMinY = Math.min(py0, py1, py2, py3);
+      const qMaxY = Math.max(py0, py1, py2, py3);
+      if (
+        qMaxX <= clipMinX ||
+        qMinX >= clipMaxX ||
+        qMaxY <= clipMinY ||
+        qMinY >= clipMaxY
+      ) {
+        continue;
+      }
+      if (
+        qMinX < clipMinX ||
+        qMaxX > clipMaxX ||
+        qMinY < clipMinY ||
+        qMaxY > clipMaxY ||
+        tinyArc
+      ) {
+        if (
+          clipQuadToActiveBounds(
+            cx + c0 * fgInnerR,
+            cy + s0 * fgInnerR,
+            cx + c0 * fgOuterR,
+            cy + s0 * fgOuterR,
+            cx + c1 * fgOuterR,
+            cy + s1 * fgOuterR,
+            cx + c1 * fgInnerR,
+            cy + s1 * fgInnerR,
+          ) < 3
+        ) {
+          continue;
+        }
+      }
+    }
+    fillQuad(g, px0, py0, px1, py1, px2, py2, px3, py3);
   }
 }
 
@@ -787,13 +881,14 @@ function fillChevronStyled(
   wingBack: number,
   wingSpan: number,
   thickness: number,
+  backingPad = 0,
 ): void {
   const leftX = tipX - dirX * wingBack + perpX * wingSpan;
   const leftY = tipY - dirY * wingBack + perpY * wingSpan;
   const rightX = tipX - dirX * wingBack - perpX * wingSpan;
   const rightY = tipY - dirY * wingBack - perpY * wingSpan;
-  fillThickLineStyled(g, leftX, leftY, tipX, tipY, thickness);
-  fillThickLineStyled(g, rightX, rightY, tipX, tipY, thickness);
+  fillThickLineStyled(g, leftX, leftY, tipX, tipY, thickness, backingPad);
+  fillThickLineStyled(g, rightX, rightY, tipX, tipY, thickness, backingPad);
 }
 
 function fillChevron(
@@ -926,23 +1021,24 @@ function drawDelayedMortarPreview(
         landX,
         landY,
         blastR,
-        2.6 + pad,
+        2.6,
         UNIT_CIRCLE_20,
         2,
         localClipMinX,
         localClipMaxX,
         localClipMinY,
         localClipMaxY,
+        pad,
       );
     }
     if (!isBack) {
       setLazyFillStyle(baseColor, tickAlpha);
     }
     if (hasClipRect) {
-      fillClippedThickLineStyled(g, landX - perimOut, landY, landX - perimIn, landY, 2.2 + pad, localClipMinX, localClipMaxX, localClipMinY, localClipMaxY);
-      fillClippedThickLineStyled(g, landX + perimIn, landY, landX + perimOut, landY, 2.2 + pad, localClipMinX, localClipMaxX, localClipMinY, localClipMaxY);
-      fillClippedThickLineStyled(g, landX, landY - perimOut, landX, landY - perimIn, 2.2 + pad, localClipMinX, localClipMaxX, localClipMinY, localClipMaxY);
-      fillClippedThickLineStyled(g, landX, landY + perimIn, landX, landY + perimOut, 2.2 + pad, localClipMinX, localClipMaxX, localClipMinY, localClipMaxY);
+      fillClippedThickLineStyled(g, landX - perimOut, landY, landX - perimIn, landY, 2.2, localClipMinX, localClipMaxX, localClipMinY, localClipMaxY, pad);
+      fillClippedThickLineStyled(g, landX + perimIn, landY, landX + perimOut, landY, 2.2, localClipMinX, localClipMaxX, localClipMinY, localClipMaxY, pad);
+      fillClippedThickLineStyled(g, landX, landY - perimOut, landX, landY - perimIn, 2.2, localClipMinX, localClipMaxX, localClipMinY, localClipMaxY, pad);
+      fillClippedThickLineStyled(g, landX, landY + perimIn, landX, landY + perimOut, 2.2, localClipMinX, localClipMaxX, localClipMinY, localClipMaxY, pad);
     }
     if (showDiamond) {
       const diamondR = 3.0 + pad * 0.5;
@@ -960,7 +1056,7 @@ function drawDelayedMortarPreview(
     }
     if (hasArcTick) {
       if (isBack) {
-        fillThickLineStyled(g, arcX0, arcY0, arcX1, arcY1, 2.0 + pad);
+        fillThickLineStyled(g, arcX0, arcY0, arcX1, arcY1, 2.0, pad);
       } else {
         fillThickLine(g, arcX0, arcY0, arcX1, arcY1, 2.0, baseColor, ringAlpha);
       }
@@ -1061,19 +1157,19 @@ function drawBreachScatterPreview(
     for (let s = 0; s < 3; s += 1) {
       const r0 = sweetSpotR * (0.28 + s * 0.26);
       const segEnd = s === 2 ? sweetSpotR : sweetSpotR * (0.42 + s * 0.26);
-      fillThickLineStyled(g, turretX + lCos * r0, turretY + lSin * r0, turretX + lCos * segEnd, turretY + lSin * segEnd, 2.2 + pad);
-      fillThickLineStyled(g, turretX + rCos * r0, turretY + rSin * r0, turretX + rCos * segEnd, turretY + rSin * segEnd, 2.2 + pad);
+      fillThickLineStyled(g, turretX + lCos * r0, turretY + lSin * r0, turretX + lCos * segEnd, turretY + lSin * segEnd, 2.2, pad);
+      fillThickLineStyled(g, turretX + rCos * r0, turretY + rSin * r0, turretX + rCos * segEnd, turretY + rSin * segEnd, 2.2, pad);
     }
     if (isBack) {
-      fillDashedArcStyled(g, turretX, turretY, sweetSpotR, leftAngle, rightAngle, 5, 2.4 + pad);
+      fillDashedArcStyled(g, turretX, turretY, sweetSpotR, leftAngle, rightAngle, 5, 2.4, pad);
     } else {
       fillDashedArc(g, turretX, turretY, sweetSpotR, leftAngle, rightAngle, 5, 2.4, arcColor, arcAlpha);
       setLazyFillStyle(coneColor, coneAlpha);
     }
-    fillThickLineStyled(g, turretX + lCos * sweetSpotR, turretY + lSin * sweetSpotR, turretX + lCos * sweetSpotR - lPerpX * 7, turretY + lSin * sweetSpotR - lPerpY * 7, 2.2 + pad);
-    fillThickLineStyled(g, turretX + rCos * sweetSpotR, turretY + rSin * sweetSpotR, turretX + rCos * sweetSpotR + rPerpX * 7, turretY + rSin * sweetSpotR + rPerpY * 7, 2.2 + pad);
-    fillThickLineStyled(g, cx + perpX * scatterIn - cos * 5, cy + perpY * scatterIn - sin * 5, cx + perpX * scatterOut + cos * 6, cy + perpY * scatterOut + sin * 6, 2.2 + pad);
-    fillThickLineStyled(g, cx - perpX * scatterIn - cos * 5, cy - perpY * scatterIn - sin * 5, cx - perpX * scatterOut + cos * 6, cy - perpY * scatterOut + sin * 6, 2.2 + pad);
+    fillThickLineStyled(g, turretX + lCos * sweetSpotR, turretY + lSin * sweetSpotR, turretX + lCos * sweetSpotR - lPerpX * 7, turretY + lSin * sweetSpotR - lPerpY * 7, 2.2, pad);
+    fillThickLineStyled(g, turretX + rCos * sweetSpotR, turretY + rSin * sweetSpotR, turretX + rCos * sweetSpotR + rPerpX * 7, turretY + rSin * sweetSpotR + rPerpY * 7, 2.2, pad);
+    fillThickLineStyled(g, cx + perpX * scatterIn - cos * 5, cy + perpY * scatterIn - sin * 5, cx + perpX * scatterOut + cos * 6, cy + perpY * scatterOut + sin * 6, 2.2, pad);
+    fillThickLineStyled(g, cx - perpX * scatterIn - cos * 5, cy - perpY * scatterIn - sin * 5, cx - perpX * scatterOut + cos * 6, cy - perpY * scatterOut + sin * 6, 2.2, pad);
   }
 }
 
@@ -1169,15 +1265,14 @@ function drawReturningBladePreview(
     } else {
       setLazyFillStyle(outColor, outAlpha);
     }
-    const diamondW = 2.2 + pad;
-    fillThickLineStyled(g, apexX - arm, apexY - d + arm, apexX, apexY - d, diamondW);
-    fillThickLineStyled(g, apexX, apexY - d, apexX + arm, apexY - d + arm, diamondW);
-    fillThickLineStyled(g, apexX + d - arm, apexY - arm, apexX + d, apexY, diamondW);
-    fillThickLineStyled(g, apexX + d, apexY, apexX + d - arm, apexY + arm, diamondW);
-    fillThickLineStyled(g, apexX + arm, apexY + d - arm, apexX, apexY + d, diamondW);
-    fillThickLineStyled(g, apexX, apexY + d, apexX - arm, apexY + d - arm, diamondW);
-    fillThickLineStyled(g, apexX - d + arm, apexY + arm, apexX - d, apexY, diamondW);
-    fillThickLineStyled(g, apexX - d, apexY, apexX - d + arm, apexY - arm, diamondW);
+    fillThickLineStyled(g, apexX - arm, apexY - d + arm, apexX, apexY - d, 2.2, pad);
+    fillThickLineStyled(g, apexX, apexY - d, apexX + arm, apexY - d + arm, 2.2, pad);
+    fillThickLineStyled(g, apexX + d - arm, apexY - arm, apexX + d, apexY, 2.2, pad);
+    fillThickLineStyled(g, apexX + d, apexY, apexX + d - arm, apexY + arm, 2.2, pad);
+    fillThickLineStyled(g, apexX + arm, apexY + d - arm, apexX, apexY + d, 2.2, pad);
+    fillThickLineStyled(g, apexX, apexY + d, apexX - arm, apexY + d - arm, 2.2, pad);
+    fillThickLineStyled(g, apexX - d + arm, apexY + arm, apexX - d, apexY, 2.2, pad);
+    fillThickLineStyled(g, apexX - d, apexY, apexX - d + arm, apexY - arm, 2.2, pad);
 
     if (chordLen > 48) {
       const ox = -chordX / chordLen;
@@ -1189,7 +1284,7 @@ function drawReturningBladePreview(
         if (dist1 - dist0 < 3) {
           continue;
         }
-        fillThickLineStyled(g, turretX + ox * dist0, turretY + oy * dist0, turretX + ox * dist1, turretY + oy * dist1, 1.8 + pad);
+        fillThickLineStyled(g, turretX + ox * dist0, turretY + oy * dist0, turretX + ox * dist1, turretY + oy * dist1, 1.8, pad);
       }
     }
 
@@ -1224,7 +1319,7 @@ function drawReturningBladePreview(
           continue;
         }
       }
-      fillThickLineStyled(g, x0, y0, x1, y1, 2.4 + pad);
+      fillThickLineStyled(g, x0, y0, x1, y1, 2.4, pad);
 
       if (i === 3 && d1Apex > apexClearR + 7) {
         const segDx = x1 - x0;
@@ -1233,7 +1328,7 @@ function drawReturningBladePreview(
         if (segLen > 1e-4) {
           const sx = segDx / segLen;
           const sy = segDy / segLen;
-          fillChevronStyled(g, x1, y1, sx, sy, -sy, sx, 6, 5, 2.2 + pad);
+          fillChevronStyled(g, x1, y1, sx, sy, -sy, sx, 6, 5, 2.2, pad);
         }
       }
     }
@@ -1269,7 +1364,7 @@ function drawFlankingSpreadTicks(
   const exclRadius = clearR + backThickness * 0.6;
   const exclRadiusSq = exclRadius * exclRadius;
   const startD = 58;
-  const drawWidth = pass === 'backing' ? backThickness : thickness;
+  const backingPad = pass === 'backing' ? AIM_PREVIEW_BACKING_PAD_PX : 0;
   const clampedAim = clamp(aimAngle, MIN_AIM_ANGLE, MAX_AIM_ANGLE);
 
   for (let side = -1; side <= 1; side += 2) {
@@ -1322,7 +1417,8 @@ function drawFlankingSpreadTicks(
           turretY + fSin * d0,
           turretX + fCos * d1,
           turretY + fSin * d1,
-          drawWidth,
+          thickness,
+          backingPad,
         );
       } else {
         const leftEnd = Math.min(d1, exclMin);
@@ -1333,7 +1429,8 @@ function drawFlankingSpreadTicks(
             turretY + fSin * d0,
             turretX + fCos * leftEnd,
             turretY + fSin * leftEnd,
-            drawWidth,
+            thickness,
+            backingPad,
           );
         }
         const rightStart = Math.max(d0, exclMax);
@@ -1344,7 +1441,8 @@ function drawFlankingSpreadTicks(
             turretY + fSin * rightStart,
             turretX + fCos * d1,
             turretY + fSin * d1,
-            drawWidth,
+            thickness,
+            backingPad,
           );
         }
       }
@@ -1440,7 +1538,6 @@ function drawEscalatingLancePreview(
   for (let pass = 0; pass < 2; pass += 1) {
     const isBack = pass === 0;
     const pad = isBack ? AIM_PREVIEW_BACKING_PAD_PX : 0;
-    const segW = railThickness + pad;
     if (isBack) {
       setLazyFillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
     } else {
@@ -1450,15 +1547,15 @@ function drawEscalatingLancePreview(
       const d0 = startD + i * stepD;
       const d1 = d0 + segLen;
       if (!hasExclusion || d1 <= exclMin || d0 >= exclMax) {
-        fillThickLineStyled(g, turretX + cos * d0, turretY + sin * d0, turretX + cos * d1, turretY + sin * d1, segW);
+        fillThickLineStyled(g, turretX + cos * d0, turretY + sin * d0, turretX + cos * d1, turretY + sin * d1, railThickness, pad);
       } else {
         const leftEnd = Math.min(d1, exclMin);
         if (leftEnd - d0 >= 4) {
-          fillThickLineStyled(g, turretX + cos * d0, turretY + sin * d0, turretX + cos * leftEnd, turretY + sin * leftEnd, segW);
+          fillThickLineStyled(g, turretX + cos * d0, turretY + sin * d0, turretX + cos * leftEnd, turretY + sin * leftEnd, railThickness, pad);
         }
         const rightStart = Math.max(d0, exclMax);
         if (d1 - rightStart >= 4) {
-          fillThickLineStyled(g, turretX + cos * rightStart, turretY + sin * rightStart, turretX + cos * d1, turretY + sin * d1, segW);
+          fillThickLineStyled(g, turretX + cos * rightStart, turretY + sin * rightStart, turretX + cos * d1, turretY + sin * d1, railThickness, pad);
         }
       }
     }
@@ -1477,10 +1574,10 @@ function drawEscalatingLancePreview(
       if (!hasExclusion || Math.abs(midD - cursorDist) >= exclRadius + 2) {
         const mx = turretX + cos * midD;
         const my = turretY + sin * midD;
-        fillThickLineStyled(g, mx - perpX * 5.5, my - perpY * 5.5, mx + perpX * 5.5, my + perpY * 5.5, 1.8 + pad);
+        fillThickLineStyled(g, mx - perpX * 5.5, my - perpY * 5.5, mx + perpX * 5.5, my + perpY * 5.5, 1.8, pad);
       }
     }
-    fillChevronStyled(g, cursorX + cos * chevronOffset, cursorY + sin * chevronOffset, cos, sin, perpX, perpY, 7.5, 6, 2.2 + pad);
+    fillChevronStyled(g, cursorX + cos * chevronOffset, cursorY + sin * chevronOffset, cos, sin, perpX, perpY, 7.5, 6, 2.2, pad);
   }
 }
 
@@ -1553,14 +1650,14 @@ function drawPierceSlugPreview(
     } else {
       setLazyFillStyle(bracketColor, bracketAlpha);
     }
-    fillThickLineStyled(g, lx - cos * halfH, ly - sin * halfH, lx + cos * halfH, ly + sin * halfH, 2.8 + pad);
-    fillThickLineStyled(g, lx + cos * halfH, ly + sin * halfH, lx + cos * halfH - perpX * serif, ly + sin * halfH - perpY * serif, 2.4 + pad);
-    fillThickLineStyled(g, lx - cos * halfH, ly - sin * halfH, lx - cos * halfH - perpX * serif, ly - sin * halfH - perpY * serif, 2.4 + pad);
-    fillThickLineStyled(g, rx - cos * halfH, ry - sin * halfH, rx + cos * halfH, ry + sin * halfH, 2.8 + pad);
-    fillThickLineStyled(g, rx + cos * halfH, ry + sin * halfH, rx + cos * halfH + perpX * serif, ry + sin * halfH + perpY * serif, 2.4 + pad);
-    fillThickLineStyled(g, rx - cos * halfH, ry - sin * halfH, rx - cos * halfH + perpX * serif, ry - sin * halfH + perpY * serif, 2.4 + pad);
-    fillThickLineStyled(g, cx - cos * leadFar + perpX * 4.5, cy - sin * leadFar + perpY * 4.5, cx - cos * leadNear + perpX * 4.5, cy - sin * leadNear + perpY * 4.5, 2.0 + pad);
-    fillThickLineStyled(g, cx - cos * leadFar - perpX * 4.5, cy - sin * leadFar - perpY * 4.5, cx - cos * leadNear - perpX * 4.5, cy - sin * leadNear - perpY * 4.5, 2.0 + pad);
+    fillThickLineStyled(g, lx - cos * halfH, ly - sin * halfH, lx + cos * halfH, ly + sin * halfH, 2.8, pad);
+    fillThickLineStyled(g, lx + cos * halfH, ly + sin * halfH, lx + cos * halfH - perpX * serif, ly + sin * halfH - perpY * serif, 2.4, pad);
+    fillThickLineStyled(g, lx - cos * halfH, ly - sin * halfH, lx - cos * halfH - perpX * serif, ly - sin * halfH - perpY * serif, 2.4, pad);
+    fillThickLineStyled(g, rx - cos * halfH, ry - sin * halfH, rx + cos * halfH, ry + sin * halfH, 2.8, pad);
+    fillThickLineStyled(g, rx + cos * halfH, ry + sin * halfH, rx + cos * halfH + perpX * serif, ry + sin * halfH + perpY * serif, 2.4, pad);
+    fillThickLineStyled(g, rx - cos * halfH, ry - sin * halfH, rx - cos * halfH + perpX * serif, ry - sin * halfH + perpY * serif, 2.4, pad);
+    fillThickLineStyled(g, cx - cos * leadFar + perpX * 4.5, cy - sin * leadFar + perpY * 4.5, cx - cos * leadNear + perpX * 4.5, cy - sin * leadNear + perpY * 4.5, 2.0, pad);
+    fillThickLineStyled(g, cx - cos * leadFar - perpX * 4.5, cy - sin * leadFar - perpY * 4.5, cx - cos * leadNear - perpX * 4.5, cy - sin * leadNear - perpY * 4.5, 2.0, pad);
     if (spreadRad > 1e-4 && bracketAlpha > 0) {
       drawFlankingSpreadTicks(
         g, turretX, turretY, cx, cy, aimAngle, spreadRad,
@@ -1569,7 +1666,7 @@ function drawPierceSlugPreview(
       );
     }
     if (isBack) {
-      fillChevronStyled(g, cx + cos * chevronOffset, cy + sin * chevronOffset, cos, sin, perpX, perpY, 8.5, 8.5, 2.6 + pad);
+      fillChevronStyled(g, cx + cos * chevronOffset, cy + sin * chevronOffset, cos, sin, perpX, perpY, 8.5, 8.5, 2.6, pad);
     } else {
       fillChevron(g, cx + cos * chevronOffset, cy + sin * chevronOffset, cos, sin, perpX, perpY, 8.5, 8.5, 2.6, chevronColor, chevronAlpha);
     }
@@ -1641,9 +1738,9 @@ function tryDrawRapidBracket(
   ) {
     return;
   }
-  fillThickLineStyled(g, p0x, p0y, p1x, p1y, 2.2 + widthPad);
-  fillThickLineStyled(g, p1x, p1y, p2x, p2y, 2.0 + widthPad);
-  fillThickLineStyled(g, p0x, p0y, p3x, p3y, 2.0 + widthPad);
+  fillThickLineStyled(g, p0x, p0y, p1x, p1y, 2.2, widthPad);
+  fillThickLineStyled(g, p1x, p1y, p2x, p2y, 2.0, widthPad);
+  fillThickLineStyled(g, p0x, p0y, p3x, p3y, 2.0, widthPad);
 }
 
 function drawRapidStreamPreview(

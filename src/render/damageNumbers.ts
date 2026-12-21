@@ -962,7 +962,7 @@ export class DamageNumberPool {
     activeIndices.length = 0;
     for (let i = 0; i < this.slots.length; i += 1) {
       const slot = this.slots[i];
-      if (slot && slot.active && !slot.hasBoundsOverride) {
+      if (slot && slot.active && !isSlotPoisonedOrExpired(slot) && !slot.hasBoundsOverride) {
         activeIndices.push(i);
       }
     }
@@ -1717,7 +1717,7 @@ export class DamageNumberPool {
   private hasActiveSlot(): boolean {
     for (let i = 0; i < this.slots.length; i += 1) {
       const slot = this.slots[i];
-      if (slot && slot.active) {
+      if (slot && slot.active && !isSlotPoisonedOrExpired(slot)) {
         return true;
       }
     }
@@ -1873,7 +1873,7 @@ export class DamageNumberPool {
     let dirty = false;
     for (let i = 0; i < this.slots.length; i += 1) {
       const slot = this.slots[i];
-      if (!slot || !slot.active || slot.revealDelayMs > 0) {
+      if (!slot || !slot.active || isSlotPoisonedOrExpired(slot) || slot.revealDelayMs > 0) {
         continue;
       }
       if (slot.hasEntityAnchor && slot.entityRadius >= LARGE_ENTITY_WALL_HUG_RADIUS_PX) {
@@ -2074,7 +2074,7 @@ export class DamageNumberPool {
       const backoff = this.nonBossFlippedBarBackoffFrames;
       for (let i = 0; i < this.slots.length; i += 1) {
         const slot = this.slots[i];
-        if (!slot || !slot.active || slot.revealDelayMs > 0) {
+        if (!slot || !slot.active || isSlotPoisonedOrExpired(slot) || slot.revealDelayMs > 0) {
           continue;
         }
         if (backoff[i]! > 0) {
@@ -2137,7 +2137,7 @@ export class DamageNumberPool {
     if (prevCount === 0) {
       for (let i = 0; i < this.slots.length; i += 1) {
         const slot = this.slots[i];
-        if (!slot || !slot.active || slot.revealDelayMs > 0) {
+        if (!slot || !slot.active || isSlotPoisonedOrExpired(slot) || slot.revealDelayMs > 0) {
           continue;
         }
         const halfH = slot.boxHeight * 0.5;
@@ -2819,7 +2819,7 @@ export class DamageNumberPool {
     const minSpacingY = this.config.minSpacingY;
     for (let i = 0; i < this.slots.length; i += 1) {
       const other = this.slots[i]!;
-      if (!other.active || other.revealDelayMs > 0 || other === selfSlot) {
+      if (!other.active || isSlotPoisonedOrExpired(other) || other.revealDelayMs > 0 || other === selfSlot) {
         continue;
       }
       const rawReqX = halfW + other.boxWidth * 0.5 + OVERLAP_GAP_X;
@@ -3306,7 +3306,7 @@ export class DamageNumberPool {
         continue;
       }
       const other = slots[i];
-      if (!other || !other.active || other.revealDelayMs > 0) {
+      if (!other || !other.active || isSlotPoisonedOrExpired(other) || other.revealDelayMs > 0) {
         continue;
       }
       const rawReqX = (selfBoxW + other.boxWidth) * 0.5 + OVERLAP_GAP_X;
@@ -4233,7 +4233,7 @@ export class DamageNumberPool {
     const nextCapacity = this.config.maxActive;
     if (nextCapacity !== prevCapacity) {
       const activeSlots = this.slots
-        .filter((slot) => slot.active)
+        .filter((slot) => slot.active && !isSlotPoisonedOrExpired(slot))
         .sort((a, b) => {
           const critDiff = (b.tier === 'crit' ? 1 : 0) - (a.tier === 'crit' ? 1 : 0);
           if (critDiff !== 0) {
@@ -4295,7 +4295,7 @@ export class DamageNumberPool {
     if (!this.config.handoffEnabled) {
       let released = false;
       for (const slot of this.slots) {
-        if (slot.active && slot.revealDelayMs > 0) {
+        if (slot.active && !isSlotPoisonedOrExpired(slot) && slot.revealDelayMs > 0) {
           slot.revealDelayMs = 0;
           if (slot.tier === 'crit') {
             slot.slashAlpha = clamp01(1 - slot.slashElapsedMs / CRIT_SLASH_DURATION_MS);
@@ -4328,7 +4328,7 @@ export class DamageNumberPool {
 
     for (let i = 0; i < this.slots.length; i += 1) {
       const slot = this.slots[i];
-      if (!slot || !slot.active) {
+      if (!slot || !slot.active || isSlotPoisonedOrExpired(slot)) {
         return i;
       }
       const ratio = slot.lifetimeMs > 0 ? slot.ageMs / slot.lifetimeMs : 1;
@@ -4475,7 +4475,7 @@ export class DamageNumberPool {
         continue;
       }
       const candidate = this.slots[i];
-      if (!candidate || !candidate.active || candidate.targetId !== targetId) {
+      if (!candidate || !candidate.active || isSlotPoisonedOrExpired(candidate) || candidate.targetId !== targetId) {
         continue;
       }
       if (latest === null || candidate.id > latest.id) {
@@ -4509,7 +4509,7 @@ export class DamageNumberPool {
         continue;
       }
       const other = this.slots[i];
-      if (!other || !other.active) {
+      if (!other || !other.active || isSlotPoisonedOrExpired(other)) {
         continue;
       }
       const rawReqX = (boxWidth + other.boxWidth) * 0.5 + OVERLAP_GAP_X;
@@ -7798,7 +7798,7 @@ export class DamageNumberPool {
 
     for (let slotIdx = 0; slotIdx < this.slots.length; slotIdx += 1) {
       const slot = this.slots[slotIdx]!;
-      if (!slot.active || slot.targetId === null) {
+      if (!slot.active || isSlotPoisonedOrExpired(slot) || slot.targetId === null) {
         continue;
       }
       const isPending = slot.revealDelayMs > 0;
@@ -12395,7 +12395,7 @@ export class DamageNumberPool {
     activeIndices.length = 0;
     for (let i = 0; i < this.slots.length; i += 1) {
       const slot = this.slots[i];
-      if (slot && slot.active && slot.revealDelayMs <= 0) {
+      if (slot && slot.active && !isSlotPoisonedOrExpired(slot) && slot.revealDelayMs <= 0) {
         activeIndices.push(i);
       }
     }
@@ -13554,12 +13554,12 @@ export class DamageNumberPool {
 
   getActive(): readonly DamageNumberItem[] {
     this.flushCollisions();
-    if (!this.snapshotDirty) {
+    if (!this.snapshotDirty && this.cachedSnapshot.length === this.getActiveCount()) {
       return this.cachedSnapshot;
     }
     const active: DamageNumberItem[] = [];
     for (const slot of this.slots) {
-      if (!slot.active || slot.revealDelayMs > 0) {
+      if (!slot.active || isSlotPoisonedOrExpired(slot) || slot.revealDelayMs > 0) {
         continue;
       }
       slot.rendered = true;
@@ -13576,7 +13576,7 @@ export class DamageNumberPool {
     let outLen = 0;
     for (let i = 0; i < this.slots.length; i += 1) {
       const slot = this.slots[i];
-      if (!slot || !slot.active || slot.revealDelayMs > 0) {
+      if (!slot || !slot.active || isSlotPoisonedOrExpired(slot) || slot.revealDelayMs > 0) {
         continue;
       }
       slot.rendered = true;
@@ -13605,8 +13605,11 @@ export class DamageNumberPool {
       if (
         !slot ||
         !slot.active ||
+        isSlotPoisonedOrExpired(slot) ||
         slot.revealDelayMs <= 0 ||
         slot.tier !== 'crit' ||
+        !Number.isFinite(slot.slashElapsedMs) ||
+        slot.slashElapsedMs < 0 ||
         slot.slashElapsedMs >= CRIT_SLASH_DURATION_MS
       ) {
         continue;
@@ -13641,7 +13644,7 @@ export class DamageNumberPool {
     let count = 0;
     for (let i = 0; i < this.slots.length; i += 1) {
       const slot = this.slots[i];
-      if (slot && slot.active && slot.revealDelayMs <= 0) {
+      if (slot && slot.active && !isSlotPoisonedOrExpired(slot) && slot.revealDelayMs <= 0) {
         count += 1;
       }
     }
@@ -13651,7 +13654,7 @@ export class DamageNumberPool {
   getPendingCount(): number {
     let count = 0;
     for (const slot of this.slots) {
-      if (slot.active && slot.revealDelayMs > 0) {
+      if (slot.active && !isSlotPoisonedOrExpired(slot) && slot.revealDelayMs > 0) {
         count += 1;
       }
     }
@@ -13663,8 +13666,11 @@ export class DamageNumberPool {
     for (const slot of this.slots) {
       if (
         !slot.active ||
+        isSlotPoisonedOrExpired(slot) ||
         slot.revealDelayMs <= 0 ||
         slot.tier !== 'crit' ||
+        !Number.isFinite(slot.slashElapsedMs) ||
+        slot.slashElapsedMs < 0 ||
         slot.slashElapsedMs >= CRIT_SLASH_DURATION_MS
       ) {
         continue;
