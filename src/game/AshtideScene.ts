@@ -11957,15 +11957,16 @@ export class AshtideScene extends Phaser.Scene {
               }
               if (
                 this.sweepCalloutTimerMs > 0 &&
-                this.sweepCalloutBossKind === 'vent' &&
+                this.sweepCalloutIsBossPriority &&
+                this.sweepCalloutBossKind !== null &&
                 this.sweepCalloutLabel?.visible
               ) {
-                const flashFiNow = this.resolveSafeFlashIntensity();
-                const ventFiNow = rm ? 0 : flashFiNow;
-                this.setColorIfChanged(
-                  this.sweepCalloutLabel,
-                  lerpCssHexColor('#9ccce3', '#7dd3fc', 0x9ccce3, 0x7dd3fc, ventFiNow),
-                );
+                const calloutFiNow = rm ? 0 : this.resolveSafeFlashIntensity();
+                const syncedColor =
+                  this.sweepCalloutBossKind === 'tether' || this.sweepCalloutBossKind === 'vent'
+                    ? lerpCssHexColor('#9ccce3', '#7dd3fc', 0x9ccce3, 0x7dd3fc, calloutFiNow)
+                    : lerpCssHexColor('#e0c98a', '#fde047', 0xe0c98a, 0xfde047, calloutFiNow);
+                this.setColorIfChanged(this.sweepCalloutLabel, syncedColor);
               }
               this.throttleCacheVisualTimeMs = Number.NaN;
               this.resetUpgradeOverlayCache();
@@ -17553,18 +17554,11 @@ export class AshtideScene extends Phaser.Scene {
       this.sweepCalloutBossKind !== null &&
       this.sweepCalloutLabel?.visible
     ) {
-      const flashFiNow = safeA11y.flashEnabled ? safeA11y.flashIntensity : 0;
-      const ventFiNow =
-        this.sweepCalloutBossKind === 'vent' && this.isReducedMotionActive() ? 0 : flashFiNow;
+      const flashFiNow =
+        safeA11y.flashEnabled && !safeA11y.reducedMotion ? safeA11y.flashIntensity : 0;
       const syncedColor =
         this.sweepCalloutBossKind === 'tether' || this.sweepCalloutBossKind === 'vent'
-          ? lerpCssHexColor(
-              '#9ccce3',
-              '#7dd3fc',
-              0x9ccce3,
-              0x7dd3fc,
-              this.sweepCalloutBossKind === 'vent' ? ventFiNow : flashFiNow,
-            )
+          ? lerpCssHexColor('#9ccce3', '#7dd3fc', 0x9ccce3, 0x7dd3fc, flashFiNow)
           : lerpCssHexColor('#e0c98a', '#fde047', 0xe0c98a, 0xfde047, flashFiNow);
       this.setColorIfChanged(this.sweepCalloutLabel, syncedColor);
     }
@@ -28404,7 +28398,9 @@ export class AshtideScene extends Phaser.Scene {
     const activeHitstopMs = this.hitstopController.remainingMs;
     const safeConsumeA11y = this.getSafeAccessibility();
     const flashVisible = safeConsumeA11y.flashEnabled && safeConsumeA11y.flashIntensity > 0;
-    const bossFxFi = flashVisible ? safeConsumeA11y.flashIntensity : 0;
+    const rmActive = safeConsumeA11y.reducedMotion === true;
+    const transientFlashVisible = flashVisible && !rmActive;
+    const bossFxFi = transientFlashVisible ? safeConsumeA11y.flashIntensity : 0;
 
     // Lazy preStepProjById & aliveIdScratch: populated on demand inside resolveHitProjectileRedline
     // so 0-hit / fire-only ticks incur zero Map/Set churn.
@@ -28912,7 +28908,7 @@ export class AshtideScene extends Phaser.Scene {
           const handoffIn = this.handoffInputScratch;
           handoffIn.hitstopMs = activeHitstopMs;
           handoffIn.flashDurationMs = flashDurationMs;
-          handoffIn.flashEnabled = flashVisible;
+          handoffIn.flashEnabled = transientFlashVisible;
           handoffIn.isCrit = ev.isCrit;
           handoffIn.armorMitigated = ev.armorMitigated > 0;
           const revealDelayMs = computeDamageNumberHandoffMs(handoffIn);
@@ -29105,7 +29101,7 @@ export class AshtideScene extends Phaser.Scene {
                 ev.x,
                 ev.y,
                 ev.angle,
-                flashVisible,
+                transientFlashVisible,
                 ev.tick,
                 pierceBlockPriority,
               );
@@ -29116,7 +29112,7 @@ export class AshtideScene extends Phaser.Scene {
                   ev.y,
                   5,
                   22,
-                  flashVisible ? 0x7dd3fc : 0x5ea3cc,
+                  transientFlashVisible ? 0x7dd3fc : 0x5ea3cc,
                   140,
                   0.76,
                   hitRingBright,
@@ -29143,7 +29139,7 @@ export class AshtideScene extends Phaser.Scene {
                 ev.y,
                 ev.angle,
                 ev.isCrit,
-                flashVisible,
+                transientFlashVisible,
                 isRedlineHit,
                 isLaw3BossCounterHit,
                 ev.tick,
@@ -29963,7 +29959,7 @@ export class AshtideScene extends Phaser.Scene {
                 hitY,
                 16,
                 74,
-                flashVisible ? 0xf87171 : 0xd99226,
+                transientFlashVisible ? 0xf87171 : 0xd99226,
                 240,
                 0.9,
                 bossMeleeRingBright,
@@ -29980,7 +29976,7 @@ export class AshtideScene extends Phaser.Scene {
                   Math.cos(ang) * spd,
                   Math.sin(ang) * spd,
                   3.2 + this.nextVisualRand() * 2.0,
-                  flashVisible ? (i % 2 === 0 ? 0xfb923c : 0xfbbf24) : 0xd99226,
+                  transientFlashVisible ? (i % 2 === 0 ? 0xfb923c : 0xfbbf24) : 0xd99226,
                   180 + this.nextVisualRand() * 120,
                   'spark',
                   false,
@@ -30025,7 +30021,7 @@ export class AshtideScene extends Phaser.Scene {
                   hitY,
                   10,
                   44,
-                  flashVisible ? (isCenter ? 0xf87171 : 0xfb923c) : 0xd99226,
+                  transientFlashVisible ? (isCenter ? 0xf87171 : 0xfb923c) : 0xd99226,
                   200,
                   0.86,
                   barrageHitRingBright,
@@ -30045,7 +30041,7 @@ export class AshtideScene extends Phaser.Scene {
                     Math.cos(ang) * spd,
                     Math.sin(ang) * spd,
                     2.6 + this.nextVisualRand() * 1.6,
-                    flashVisible ? (s % 2 === 0 ? 0xfbbf24 : 0xfb923c) : 0xd99226,
+                    transientFlashVisible ? (s % 2 === 0 ? 0xfbbf24 : 0xfb923c) : 0xd99226,
                     160 + this.nextVisualRand() * 100,
                     'spark',
                     false,
@@ -30185,7 +30181,7 @@ export class AshtideScene extends Phaser.Scene {
               this.emitBarrierDeflectFeedback(
                 deflectX,
                 this.sim.world.defenseLineY,
-                flashVisible,
+                transientFlashVisible,
                 ev.tick,
               );
               barrierDeflectBurstsThisTick += 1;
@@ -30440,11 +30436,9 @@ export class AshtideScene extends Phaser.Scene {
                   this.coolantBackwashSweepBright = false;
                 }
                 // [Commit #84 / @tide-core R85-D1] Lockstep 3 rings & 8 sparks to 340ms anti-strobe + reduced-motion steady guard
-                const rmActive = this.isReducedMotionActive();
-                const backwashFxFi = rmActive ? 0 : bossFxFi;
                 const backwashBurstBright = this.coolantBackwashSweepBright && !rmActive;
-                const reliefCyan = lerpColor(0x5ea3cc, 0x7dd3fc, backwashFxFi);
-                const ventCoreCyan = lerpColor(0x8ec5df, 0xbae6fd, backwashFxFi);
+                const reliefCyan = lerpColor(0x5ea3cc, 0x7dd3fc, bossFxFi);
+                const ventCoreCyan = lerpColor(0x8ec5df, 0xbae6fd, bossFxFi);
                 this.considerCustomShake(1.4, -Math.PI / 2, 80);
                 this.spawnImpactRing(
                   ev.x,
@@ -30626,7 +30620,7 @@ export class AshtideScene extends Phaser.Scene {
                   const bossVisR = computeBossVisualRadius(
                     livingBoss?.radius ?? preStep?.radius ?? 46,
                   );
-                  const backfireAmber = lerpColor(0xd99226, 0xfbbf24, backwashFxFi);
+                  const backfireAmber = lerpColor(0xd99226, 0xfbbf24, bossFxFi);
                   this.spawnImpactRing(
                     ev.x,
                     ev.y,
@@ -30634,7 +30628,7 @@ export class AshtideScene extends Phaser.Scene {
                     Math.max(108, bossVisR * 2.45),
                     backfireAmber,
                     260,
-                    0.84 + 0.06 * backwashFxFi,
+                    0.84 + 0.06 * bossFxFi,
                     backwashBurstBright,
                     0xfbbf24,
                     true,
@@ -30774,7 +30768,7 @@ export class AshtideScene extends Phaser.Scene {
                     ventCalloutText,
                     hasAshencrownFurnaceBackfire ? ev.x : this.sim.turret.x,
                     hasAshencrownFurnaceBackfire ? ev.y : this.sim.turret.y - 42,
-                    lerpCssHexColor('#9ccce3', '#7dd3fc', 0x9ccce3, 0x7dd3fc, backwashFxFi),
+                    lerpCssHexColor('#9ccce3', '#7dd3fc', 0x9ccce3, 0x7dd3fc, bossFxFi),
                     880,
                     'vent',
                   );
@@ -32052,9 +32046,9 @@ export class AshtideScene extends Phaser.Scene {
           this.clusterA11yScratch.flashIntensity = flashVisible
             ? safeConsumeA11y.flashIntensity
             : 0;
-          this.clusterA11yScratch.reducedMotion = safeConsumeA11y.reducedMotion === true;
+          this.clusterA11yScratch.reducedMotion = rmActive;
           const clusters = this.killClusterer.flushNow(this.clusterA11yScratch);
-          this.dispatchKillClusters(clusters, flashVisible, hasRunEnd, true);
+          this.dispatchKillClusters(clusters, transientFlashVisible, hasRunEnd, true);
         }
       }
       this.killBatchView.length = 0;
@@ -32067,7 +32061,7 @@ export class AshtideScene extends Phaser.Scene {
       this.sim.phase === 'combat' &&
       this.preStepAsherById.size > 0
     ) {
-      this.detectBossShieldTetherSnaps(events, flashVisible);
+      this.detectBossShieldTetherSnaps(events, transientFlashVisible);
       if (ashencrownEscortBacklashBossId >= 0) {
         this.applyAshencrownEscortBacklashFx(
           ashencrownEscortBacklashBossId,
@@ -32715,7 +32709,8 @@ export class AshtideScene extends Phaser.Scene {
       let snappedCount = 0;
       let lastSnapX = boss.x;
       let lastSnapY = boss.y;
-      const snapFxFi = flashVisible ? this.resolveSafeFlashIntensity() : 0;
+      const snapFxFi =
+        flashVisible && !this.isReducedMotionActive() ? this.resolveSafeFlashIntensity() : 0;
       const shatterColor = lerpColor(0x5ea3cc, 0x7dd3fc, snapFxFi);
       const shatterAltColor = lerpColor(0x5ea3cc, 0x38bdf8, snapFxFi);
       for (let ei = 0; ei < events.length; ei += 1) {
@@ -42787,17 +42782,16 @@ export class AshtideScene extends Phaser.Scene {
           1,
         );
         // WCAG 2.1 SC 2.3.1: keep red overheat pulse strictly below 2.0 Hz (1.83 Hz), scale amplitude by flashIntensity, and freeze under reducedMotion
-        const pulse =
-          flashVisible && !worldReducedMotion
-            ? (0.5 + 0.5 * Math.sin(this.resolveSafeVisualTimeMs() * OVERHEAT_PULSE_RAD_PER_MS)) *
-              flashIntensity
-            : 0;
+        const pulse = combatTransientFlashVisible
+          ? (0.5 + 0.5 * Math.sin(this.resolveSafeVisualTimeMs() * OVERHEAT_PULSE_RAD_PER_MS)) *
+            combatTransientFi
+          : 0;
         overheatArcColor = lerpColor(0xef4444, 0xff8080, pulse * 0.55);
         // Inner lock cross warning inside reticle with 4.0px dark backing (0x090b10 @ 0.92 -> >= 4.5:1 over bare + 1x/2x Bulwark aura)
-        lockCrossColor = flashVisible
-          ? lerpColor(0xe66a6a, 0xff7a7a, flashIntensity)
+        lockCrossColor = combatTransientFlashVisible
+          ? lerpColor(0xe66a6a, 0xff7a7a, combatTransientFi)
           : 0xe66a6a;
-        lockCrossAlpha = flashVisible ? 0.86 + 0.12 * flashIntensity : 0.86;
+        lockCrossAlpha = combatTransientFlashVisible ? 0.86 + 0.12 * combatTransientFi : 0.86;
       }
       // Pre-evaluate dark-backed reticle sub-cues (chambering/ready-pip, counterplay-break chevrons,
       // overheat-unlock snap ring) so ALL dark backings emit in unified Pass-1 strictly BEFORE ALL
@@ -43234,9 +43228,8 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (thermalArcActive) {
-        const reducedMotion = this.isReducedMotionActive();
-        const safeThermalFi =
-          flashVisible && Number.isFinite(flashIntensity) ? clamp(flashIntensity, 0, 1) : 0;
+        const thermalFlashVisible = flashVisible && !worldReducedMotion;
+        const safeThermalFi = resolveSafeIntensity01(thermalFlashVisible, flashIntensity);
         const inRedlineBand =
           !inBrink &&
           !reticleThermal.redlineSuppressed &&
@@ -43245,28 +43238,27 @@ export class AshtideScene extends Phaser.Scene {
         let arcColor: number;
         let arcAlpha: number;
         if (inBrink) {
-          arcColor = flashVisible
+          arcColor = thermalFlashVisible
             ? lerpColor(RETICLE_THERMAL_BRINK_OFF_COLOR, RETICLE_THERMAL_BRINK_ON_COLOR, safeThermalFi)
             : RETICLE_THERMAL_BRINK_OFF_COLOR;
-          const calmBrink = !flashVisible || reducedMotion;
-          const brinkPulse = calmBrink
-            ? 0
-            : 0.5 + 0.5 * Math.sin(this.resolveSafeVisualTimeMs() * RETICLE_THERMAL_BRINK_PULSE_RAD_PER_MS);
-          arcAlpha = calmBrink ? 0.86 : 0.86 + 0.1 * safeThermalFi * brinkPulse;
+          const brinkPulse = thermalFlashVisible
+            ? 0.5 + 0.5 * Math.sin(this.resolveSafeVisualTimeMs() * RETICLE_THERMAL_BRINK_PULSE_RAD_PER_MS)
+            : 0;
+          arcAlpha = thermalFlashVisible ? 0.86 + 0.1 * safeThermalFi * brinkPulse : 0.86;
         } else if (inRedlineBand) {
-          arcColor = flashVisible
+          arcColor = thermalFlashVisible
             ? lerpColor(
                 RETICLE_THERMAL_REDLINE_OFF_COLOR,
                 RETICLE_THERMAL_REDLINE_ON_COLOR,
                 safeThermalFi,
               )
             : RETICLE_THERMAL_REDLINE_OFF_COLOR;
-          arcAlpha = flashVisible ? 0.9 + 0.06 * safeThermalFi : 0.9;
+          arcAlpha = thermalFlashVisible ? 0.9 + 0.06 * safeThermalFi : 0.9;
         } else {
-          arcColor = flashVisible
+          arcColor = thermalFlashVisible
             ? lerpColor(RETICLE_THERMAL_BELOW_OFF_COLOR, RETICLE_THERMAL_BELOW_ON_COLOR, safeThermalFi)
             : RETICLE_THERMAL_BELOW_OFF_COLOR;
-          arcAlpha = flashVisible ? 0.88 + 0.06 * safeThermalFi : 0.88;
+          arcAlpha = thermalFlashVisible ? 0.88 + 0.06 * safeThermalFi : 0.88;
         }
         drawPrecomputedSweepArcFast(
           fx,
@@ -43294,16 +43286,10 @@ export class AshtideScene extends Phaser.Scene {
           const tickOnColor = tickHot
             ? RETICLE_THERMAL_TICK_HOT_ON_COLOR
             : RETICLE_THERMAL_TICK_BELOW_ON_COLOR;
-          const tickColor = flashVisible
+          const tickColor = thermalFlashVisible
             ? lerpColor(tickOffColor, tickOnColor, safeThermalFi)
             : tickOffColor;
-          const tickAlpha = tickHot
-            ? flashVisible
-              ? 0.9 + 0.08 * safeThermalFi
-              : 0.9
-            : flashVisible
-              ? 0.88 + 0.08 * safeThermalFi
-              : 0.88;
+          const tickAlpha = (tickHot ? 0.9 : 0.88) + (thermalFlashVisible ? 0.08 * safeThermalFi : 0);
           fillThickLineFast(
             fx,
             reticleX + tickCos * RETICLE_THERMAL_REDLINE_TICK_INNER_R,
