@@ -6123,6 +6123,29 @@ export class ProceduralSoundEngine {
     // Seismic slag-bed impact crunch (pink bandpass 980 -> 240 Hz)
     putNoise(s, 0, N_PINK, 0.16 * durScale, 0.002, 0.13 * gainScale, F_BP, 980, 240, 1.5, pitch);
 
+    const clusterHits = Math.trunc(clampedHits);
+    if (clusterHits >= 5) {
+      const clusterNorm = (clusterHits - 5) / 3;
+      // Staggered (+26ms) seismic steel-anvil upper harmonic ring for large clusters (5..8+)
+      putFilteredTone(
+        s,
+        3,
+        T_TRI,
+        2180 + clusterNorm * 360,
+        1580 + clusterNorm * 280,
+        (0.155 + clusterNorm * 0.025) * durScale,
+        0.001,
+        (0.068 + clusterNorm * 0.024) * gainScale,
+        F_BP,
+        2460 + clusterNorm * 400,
+        1720 + clusterNorm * 300,
+        5.2 + clusterNorm * 0.9,
+        pitch,
+        0.026,
+      );
+      return this.renderVoice(s.t[4], s.n[1], slot);
+    }
+
     return this.renderVoice(s.t[3], s.n[1], slot);
   }
 
