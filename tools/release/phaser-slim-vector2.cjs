@@ -55,8 +55,10 @@ var Vector2 = new Class({
         return this;
     },
 
-    set (x, y = x)
+    set (x, y)
     {
+        if (y === undefined) { y = x; }
+
         this.x = x;
         this.y = y;
 

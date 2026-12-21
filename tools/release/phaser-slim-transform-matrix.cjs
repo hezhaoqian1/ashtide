@@ -21,8 +21,15 @@ var TransformMatrix = new Class({
 
     initialize:
 
-    function TransformMatrix (a = 1, b = 0, c = 0, d = 1, tx = 0, ty = 0)
+    function TransformMatrix (a, b, c, d, tx, ty)
     {
+        if (a === undefined) { a = 1; }
+        if (b === undefined) { b = 0; }
+        if (c === undefined) { c = 0; }
+        if (d === undefined) { d = 1; }
+        if (tx === undefined) { tx = 0; }
+        if (ty === undefined) { ty = 0; }
+
         this.matrix = new Float32Array([ a, b, c, d, tx, ty, 0, 0, 1 ]);
         this.quad = new Float32Array(8);
     },
@@ -247,8 +254,11 @@ var TransformMatrix = new Class({
         return this;
     },
 
-    setQuad (x, y, xw, yh, roundPixels = false, quad = this.quad)
+    setQuad (x, y, xw, yh, roundPixels, quad)
     {
+        if (roundPixels === undefined) { roundPixels = false; }
+        if (quad === undefined) { quad = this.quad; }
+
         var matrix = this.matrix;
 
         var a = matrix[0];

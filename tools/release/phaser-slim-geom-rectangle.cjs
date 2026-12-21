@@ -18,8 +18,13 @@ var Contains = require('phaser/src/geom/rectangle/Contains.js');
 var GEOM_CONST = require('phaser/src/geom/const.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
-function Rectangle (x = 0, y = 0, width = 0, height = 0)
+function Rectangle (x, y, width, height)
 {
+    if (x === undefined) { x = 0; }
+    if (y === undefined) { y = 0; }
+    if (width === undefined) { width = 0; }
+    if (height === undefined) { height = 0; }
+
     this.type = GEOM_CONST.RECTANGLE;
     this.x = x;
     this.y = y;
@@ -51,16 +56,20 @@ Rectangle.prototype = {
         return this.setTo(0, 0, 0, 0);
     },
 
-    setPosition (x, y = x)
+    setPosition (x, y)
     {
+        if (y === undefined) { y = x; }
+
         this.x = x;
         this.y = y;
 
         return this;
     },
 
-    setSize (width, height = width)
+    setSize (width, height)
     {
+        if (height === undefined) { height = width; }
+
         this.width = width;
         this.height = height;
 

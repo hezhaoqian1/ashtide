@@ -57,8 +57,11 @@ var Text = new Class({
 
     initialize:
 
-    function Text (scene, x = 0, y = 0, text, style)
+    function Text (scene, x, y, text, style)
     {
+        if (x === undefined) { x = 0; }
+        if (y === undefined) { y = 0; }
+
         var s = this;
 
         GameObject.call(s, scene, 'Text');

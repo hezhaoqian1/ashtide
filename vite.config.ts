@@ -595,6 +595,11 @@ export const PHASER_SLIM_DEVICE_INDEX = resolve(
   'tools/release/phaser-slim-device-index.cjs',
 );
 export { PHASER_SLIM_EVENT_BARRELS, PHASER_SLIM_EVENT_VIRTUAL_PREFIX };
+const PHASER_SLIM_CONST_VIRTUAL_PREFIX = '\0ashtide-phaser-slim-const:';
+const PHASER_SLIM_CONST_REEXPORTS: Readonly<Record<string, string>> = Object.freeze({
+  'renderer/BlendModes.js': 'BlendModes',
+  'renderer/ScaleModes.js': 'ScaleModes',
+});
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
 
@@ -1129,6 +1134,9 @@ export function createPhaserSlimInternalsPlugin(
     ['scene/const.js', slimSceneConst],
     ['geom/const.js', slimGeomConst],
     ['device/index.js', slimDeviceIndex],
+    ...Object.keys(PHASER_SLIM_CONST_REEXPORTS).map(
+      (subpath): [string, string] => [subpath, `${PHASER_SLIM_CONST_VIRTUAL_PREFIX}${subpath}`],
+    ),
     ...Object.keys(PHASER_SLIM_EVENT_BARRELS).map(
       (subpath): [string, string] => [subpath, `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}${subpath}`],
     ),
@@ -1155,6 +1163,12 @@ export function createPhaserSlimInternalsPlugin(
       if (source.startsWith(PHASER_SLIM_EVENT_VIRTUAL_PREFIX)) {
         const virtualSubpath = source.slice(PHASER_SLIM_EVENT_VIRTUAL_PREFIX.length);
         return Object.prototype.hasOwnProperty.call(PHASER_SLIM_EVENT_BARRELS, virtualSubpath)
+          ? source
+          : null;
+      }
+      if (source.startsWith(PHASER_SLIM_CONST_VIRTUAL_PREFIX)) {
+        const virtualSubpath = source.slice(PHASER_SLIM_CONST_VIRTUAL_PREFIX.length);
+        return Object.prototype.hasOwnProperty.call(PHASER_SLIM_CONST_REEXPORTS, virtualSubpath)
           ? source
           : null;
       }
@@ -1194,6 +1208,13 @@ export function createPhaserSlimInternalsPlugin(
       return null;
     },
     load(id) {
+      if (id.startsWith(PHASER_SLIM_CONST_VIRTUAL_PREFIX)) {
+        const subpath = id.slice(PHASER_SLIM_CONST_VIRTUAL_PREFIX.length);
+        if (!Object.prototype.hasOwnProperty.call(PHASER_SLIM_CONST_REEXPORTS, subpath)) {
+          return null;
+        }
+        return `module.exports=require('phaser/src/const.js').${PHASER_SLIM_CONST_REEXPORTS[subpath]};\n`;
+      }
       if (!id.startsWith(PHASER_SLIM_EVENT_VIRTUAL_PREFIX)) {
         return null;
       }
@@ -1268,7 +1289,7 @@ export function createAshtideViteConfig(
             groups: [
               {
                 name: 'phaser-engine',
-                test: /(?:^\0ashtide-phaser-slim-events:|[\\/](?:node_modules[\\/](?:phaser|eventemitter3)[\\/]|tools[\\/]release[\\/]phaser-slim(?:-[a-z0-9-]+)?\.(?:js|cjs)(?:$|\?)))/,
+                test: /(?:^\0ashtide-phaser-slim-(?:events|const):|[\\/](?:node_modules[\\/](?:phaser|eventemitter3)[\\/]|tools[\\/]release[\\/]phaser-slim(?:-[a-z0-9-]+)?\.(?:js|cjs)(?:$|\?)))/,
                 priority: 30,
               },
               {

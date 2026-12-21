@@ -64,17 +64,17 @@ var AnimationManager = new Class({
         }
     },
 
-    exists () { return false; },
+    exists (_key) { return false; },
 
-    get () { return undefined; },
+    get (_key) { return undefined; },
 
-    getMix () { return 0; },
+    getMix (_animA, _animB) { return 0; },
 
-    getAnimsFromTexture () { return []; },
+    getAnimsFromTexture (_key) { return []; },
 
-    remove () { return undefined; },
+    remove (_key) { return undefined; },
 
-    removeMix () { return this; },
+    removeMix (_animA, _animB) { return this; },
 
     pauseAll ()
     {
@@ -90,7 +90,7 @@ var AnimationManager = new Class({
         return this;
     },
 
-    toJSON ()
+    toJSON (_key)
     {
         return {
             anims: [],
