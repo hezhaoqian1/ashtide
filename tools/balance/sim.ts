@@ -37,6 +37,8 @@ import {
   DEFAULT_TURRET_SPEC,
   REDLINE_DAMAGE_BONUS,
   REDLINE_MAX_RATIO,
+  MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
+  MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX,
   REDLINE_MIN_RATIO,
   RICOCHET_SEARCH_SCALE,
   ROAD_LEFT,
@@ -85,8 +87,6 @@ import type { ThrottleTier } from '../../src/sim/types.ts';
 
 export const DT = 0.05;
 const FIELD_REPAIR_POST_HOLD_MIN_HEAL_HP = 1.5;
-const MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX = 1.0;
-const MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC = 1.0;
 export const CORRIDOR_HALF_WIDTH = 110;
 export const SPAWN_Y_LIMIT = LANE_HALF_WIDTH;
 /** [R26-D2 / R27-P0-2] Mirrors live src/sim/constants.ts world-pixel geometry (40px setback, 220px half-width vs 110u sim corridor). */
@@ -1502,7 +1502,7 @@ function scoreCardForAi(
             score += 0.14;
             break;
           case 'delayed_mortar':
-            score += profile === 'ace' ? -0.36 : -0.11;
+            score += profile === 'ace' ? -0.22 : -0.11;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1546,7 +1546,7 @@ function scoreCardForAi(
       case 'impact_snare_anchor':
         switch (turret.delivery) {
           case 'delayed_mortar':
-            score += profile === 'ace' ? -0.15 : -0.08;
+            score += profile === 'ace' ? -0.2 : -0.08;
             break;
           case 'escalating_lance':
             score += profile === 'ace' ? -0.02 : 0.03;
@@ -1633,7 +1633,7 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.06 : 0.1;
             break;
           case 'delayed_mortar':
-            score += profile === 'ace' ? (hasActivePostHoldEmpower ? -0.08 : -0.14) : 0.09;
+            score += profile === 'ace' ? (hasActivePostHoldEmpower ? -0.11 : -0.14) : 0.09;
             break;
           case 'escalating_lance':
             score += profile === 'ace' ? 0.06 : 0.1;
@@ -1761,8 +1761,8 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.1 : 0.15;
             break;
           case 'delayed_mortar':
-            // [Commit 6N / R63-1] Rescued #18 (0.56 width / 1.13 HP) lifts cinderlob +12.5pp Eq10; align ace weight (-0.10 -> +0.02) & ease #06 crowding
-            score += profile === 'ace' ? 0.02 : 0.01;
+            // [Commit 6N -> 7M] Rescued #18 lifts cinderlob; -0.09 on ace keeps all 13 cinderlob cards <= 82% ([R5-C3])
+            score += profile === 'ace' ? -0.09 : 0.01;
             break;
           case 'returning_blade':
             score += 0.17;
@@ -4492,7 +4492,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         }
 
         // [Commit 7J / #766 Core Slice AX R2 Parity] Mirror src/sim/engine.ts:506-507,2840-2936 (closes R85-4 & AX-R1-1):
-        // optional #20 mutual_fragility_pact.killHeatRefund vents non-overheated heat (<=1.0/s leaky bucket);
+        // optional #20 mutual_fragility_pact.killHeatRefund vents non-overheated heat (<=0.75/s leaky bucket via MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC);
         // skipped when #02 kill_heat_vent is active (mods.killHeatRefund > 0) without debiting #02's killVentBudget,
         // and never fires on preKillOverheated unlock kills.
         if (

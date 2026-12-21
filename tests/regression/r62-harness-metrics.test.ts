@@ -18726,36 +18726,61 @@ describe('[R110-5] Fail-closed guard for negative !validSamples bounds and non-p
     ];
 
     const evalNegSingle = evaluateMultiRunSpread([-5], 0.15) as unknown as Record<string, unknown>;
-    const negativeCases: readonly [string, Record<string, unknown>, string, boolean][] = [
-      ['eval-single-neg5', evalNegSingle, 'min=-5ms, median=-5ms, max=-5ms', false],
+    // [R111-4A] Producer evaluateMultiRunSpread([-5], 0.15) now flags highVarianceWarning=true on negative single sample
+    expect(evalNegSingle['highVarianceWarning']).toBe(true);
+    const negativeCases: readonly [
+      string,
+      Record<string, unknown>,
+      string,
+      boolean,
+      'true' | '<invalid>',
+    ][] = [
+      ['eval-single-neg5', evalNegSingle, 'min=-5ms, median=-5ms, max=-5ms', false, 'true'],
+      [
+        'unflagged-single-neg5',
+        { count: 1, min: -5, median: -5, max: -5, spreadRatio: 0, highVarianceWarning: false },
+        'min=-5ms, median=-5ms, max=-5ms',
+        false,
+        '<invalid>',
+      ],
       [
         'sparse-min-neg5',
         { count: 1, min: -5, spreadRatio: 0, highVarianceWarning: false },
         'min=-5ms',
         false,
+        '<invalid>',
       ],
       [
         'sparse-median-neg025',
         { count: 1, median: -0.25, spreadRatio: 0, highVarianceWarning: false },
         'median=-0.25ms',
         false,
+        '<invalid>',
       ],
       [
         'sparse-max-neg1',
         { count: 1, max: -1, spreadRatio: 0, highVarianceWarning: false },
         'max=-1ms',
         false,
+        '<invalid>',
       ],
       [
         'omitted-flags-neg5',
         { count: 1, min: -5, median: -5, max: -5, spreadRatio: 0 },
         'min=-5ms, median=-5ms, max=-5ms',
         true,
+        '<invalid>',
       ],
     ];
 
     for (const [slotName, summaryFlag, build] of slotSpecs) {
-      for (const [caseLabel, badEntry, expectedFields, omitFlags] of negativeCases) {
+      for (const [
+        caseLabel,
+        badEntry,
+        expectedFields,
+        omitFlags,
+        expectedSummaryFlag,
+      ] of negativeCases) {
         const res = build(badEntry, omitFlags);
         const warn = formatComparableHighVarianceWarning(res);
         expect(warn, `${slotName} / ${caseLabel} must emit warning`).not.toBeNull();
@@ -18765,8 +18790,8 @@ describe('[R110-5] Fail-closed guard for negative !validSamples bounds and non-p
         const summary = formatComparableMultiRunSpreadSummary(res);
         expect(
           summary,
-          `${slotName} / ${caseLabel} summary must mark ${summaryFlag}=<invalid>`,
-        ).toContain(`${summaryFlag}=<invalid>`);
+          `${slotName} / ${caseLabel} summary must mark ${summaryFlag}=${expectedSummaryFlag}`,
+        ).toContain(`${summaryFlag}=${expectedSummaryFlag}`);
         expect(
           summary,
           `${slotName} / ${caseLabel} summary must NOT print ${summaryFlag}=false`,
@@ -21076,38 +21101,155 @@ describe('[R111-4B R2] formatMultiRunSpreadSummary sparse-array DoS, non-plain-a
       },
     }) as unknown as Pick<PlaytestRunReport, 'performance'>;
 
-  it('[R111-4B R2] handles huge sparse arrays in O(ownKeys) (< 50ms) without CPU DoS and ignores non-index own properties', () => {
+  it('[R111-4B R2] handles huge sparse arrays in O(ownKeys) deterministically without CPU DoS and ignores non-index own properties', () => {
+    // Warm up JIT/module paths before checking the secondary anti-DoS wall-clock ceiling.
+    formatMultiRunSpreadSummary([makePerfReport(2.0)]);
+
+    // Deterministic O(ownKeys) complexity probe:
+    // - Non-enumerable getters on unpopulated hole indices of Array.prototype catch any O(length)
+    //   prototype-traversing index scan (reports[i], for..of, forEach) with zero wall-clock noise.
+    // - Own-key enumeration & own-property check counters catch any O(length) hasOwnProperty /
+    //   getOwnPropertyDescriptor scan while proving O(ownKeys) invariance as array.length scales.
+    const runSparseWithDeterministicGuards = (
+      sparseInput: readonly unknown[],
+      holeProbeKeys: readonly string[],
+    ): {
+      readonly output: string;
+      readonly holeAccesses: number;
+      readonly ownKeyEnumCalls: number;
+      readonly ownPropCheckCalls: number;
+      readonly elapsedMs: number;
+    } => {
+      const arrProto = Array.prototype as unknown as Record<string, unknown>;
+      const priorHoleDescriptors = new Map<string, PropertyDescriptor | undefined>();
+      const origHasOwnProperty = Object.prototype.hasOwnProperty;
+      const origHasOwn = Object.hasOwn;
+      const origGetOwnPropertyNames = Object.getOwnPropertyNames;
+      const origObjectKeys = Object.keys;
+      const origReflectOwnKeys = Reflect.ownKeys;
+      const origGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+
+      let holeAccesses = 0;
+      let ownKeyEnumCalls = 0;
+      let ownPropCheckCalls = 0;
+
+      try {
+        for (const key of holeProbeKeys) {
+          priorHoleDescriptors.set(key, origGetOwnPropertyDescriptor(arrProto, key));
+          Object.defineProperty(arrProto, key, {
+            configurable: true,
+            enumerable: false,
+            get() {
+              holeAccesses += 1;
+              return makePerfReport(999);
+            },
+          });
+        }
+
+        Object.prototype.hasOwnProperty = function trackedHasOwnProperty(
+          this: unknown,
+          prop: PropertyKey,
+        ): boolean {
+          if (this === sparseInput) {
+            ownPropCheckCalls += 1;
+          }
+          return origHasOwnProperty.call(this, prop);
+        };
+        Object.hasOwn = function trackedHasOwn(obj: object, prop: PropertyKey): boolean {
+          if (obj === sparseInput) {
+            ownPropCheckCalls += 1;
+          }
+          return origHasOwn(obj, prop);
+        };
+        Object.getOwnPropertyNames = function trackedGetOwnPropertyNames(obj: unknown): string[] {
+          if (obj === sparseInput) {
+            ownKeyEnumCalls += 1;
+          }
+          return origGetOwnPropertyNames(obj);
+        };
+        Object.keys = function trackedObjectKeys(obj: NonNullable<unknown>): string[] {
+          if (obj === sparseInput) {
+            ownKeyEnumCalls += 1;
+          }
+          return origObjectKeys(obj);
+        };
+        Reflect.ownKeys = function trackedReflectOwnKeys(obj: object): (string | symbol)[] {
+          if (obj === sparseInput) {
+            ownKeyEnumCalls += 1;
+          }
+          return origReflectOwnKeys(obj);
+        };
+        Object.getOwnPropertyDescriptor = function trackedGetOwnPropertyDescriptor(
+          obj: unknown,
+          prop: PropertyKey,
+        ): PropertyDescriptor | undefined {
+          if (obj === sparseInput) {
+            ownPropCheckCalls += 1;
+          }
+          return origGetOwnPropertyDescriptor(obj, prop);
+        };
+
+        const startMs = performance.now();
+        const output = formatMultiRunSpreadSummary(sparseInput as unknown as MultiRunReportInput);
+        const elapsedMs = performance.now() - startMs;
+        return { output, holeAccesses, ownKeyEnumCalls, ownPropCheckCalls, elapsedMs };
+      } finally {
+        Object.getOwnPropertyDescriptor = origGetOwnPropertyDescriptor;
+        Reflect.ownKeys = origReflectOwnKeys;
+        Object.keys = origObjectKeys;
+        Object.getOwnPropertyNames = origGetOwnPropertyNames;
+        Object.hasOwn = origHasOwn;
+        Object.prototype.hasOwnProperty = origHasOwnProperty;
+        for (const [key, prior] of priorHoleDescriptors) {
+          if (prior === undefined) {
+            delete arrProto[key];
+          } else {
+            Object.defineProperty(arrProto, key, prior);
+          }
+        }
+      }
+    };
+
     // 1. 10M sparse array (first check so pre-fix O(length) scan fails fast without hanging)
     const sparse10M: unknown[] = [];
     sparse10M[0] = makePerfReport(2.0);
     sparse10M.length = 10_000_000;
-    const t10MStart = performance.now();
-    const out10M = formatMultiRunSpreadSummary(sparse10M as unknown as MultiRunReportInput);
-    const elapsed10M = performance.now() - t10MStart;
-    expect(elapsed10M, `10M sparse array took ${elapsed10M.toFixed(2)}ms`).toBeLessThan(150);
-    expect(out10M).toBe(
+    const res10M = runSparseWithDeterministicGuards(sparse10M, ['1', '500000']);
+    expect(res10M.holeAccesses, '10M sparse array must not probe unpopulated holes').toBe(0);
+    expect(res10M.ownKeyEnumCalls, '10M sparse array must enumerate own keys once').toBe(1);
+    expect(res10M.ownPropCheckCalls, '10M sparse array own-prop checks must stay O(ownKeys)').toBeLessThanOrEqual(3);
+    expect(res10M.output).toBe(
       '[MultiRunSpread] count=1 metric=combatFrameWorkMs.p50 min=2ms median=2ms max=2ms spreadRatio=0.0% highVarianceWarning=<invalid> invalidReports=9999999',
     );
 
-    // 2. 1e9 sparse array
+    // 2. 1e9 sparse array (100x larger length with identical ownKeys -> identical O(ownKeys) work)
     const sparse1B: unknown[] = [];
     sparse1B[0] = makePerfReport(2.0);
     sparse1B.length = 1_000_000_000;
-    const t1BStart = performance.now();
-    const out1B = formatMultiRunSpreadSummary(sparse1B as unknown as MultiRunReportInput);
-    const elapsed1B = performance.now() - t1BStart;
-    expect(elapsed1B, `1e9 sparse array took ${elapsed1B.toFixed(2)}ms`).toBeLessThan(50);
-    expect(out1B).toBe(
+    const res1B = runSparseWithDeterministicGuards(sparse1B, ['1', '500000', '999999998']);
+    expect(res1B.holeAccesses, '1e9 sparse array must not probe unpopulated holes').toBe(0);
+    expect(res1B.ownKeyEnumCalls, '1e9 sparse array must enumerate own keys once').toBe(1);
+    expect(
+      res1B.ownPropCheckCalls,
+      '1e9 sparse array own-prop checks must stay invariant to 100x length growth',
+    ).toBe(res10M.ownPropCheckCalls);
+    expect(res1B.output).toBe(
       '[MultiRunSpread] count=1 metric=combatFrameWorkMs.p50 min=2ms median=2ms max=2ms spreadRatio=0.0% highVarianceWarning=<invalid> invalidReports=999999999',
     );
 
     // 3. Max-length empty sparse array (2**32 - 1)
     const sparseMax = new Array<Pick<PlaytestRunReport, 'performance'>>(2 ** 32 - 1);
-    const tMaxStart = performance.now();
-    const outMax = formatMultiRunSpreadSummary(sparseMax);
-    const elapsedMax = performance.now() - tMaxStart;
-    expect(elapsedMax, `2**32-1 sparse array took ${elapsedMax.toFixed(2)}ms`).toBeLessThan(50);
-    expect(outMax).toBe(
+    const resMax = runSparseWithDeterministicGuards(sparseMax, [
+      '0',
+      '1',
+      '500000',
+      '999999998',
+      '4294967294',
+    ]);
+    expect(resMax.holeAccesses, '2**32-1 sparse array must not probe unpopulated holes').toBe(0);
+    expect(resMax.ownKeyEnumCalls, '2**32-1 sparse array must enumerate own keys once').toBe(1);
+    expect(resMax.ownPropCheckCalls, '2**32-1 sparse array own-prop checks must stay O(1)').toBeLessThanOrEqual(2);
+    expect(resMax.output).toBe(
       '[MultiRunSpread] count=0 metric=combatFrameWorkMs.p50 min=<invalid> median=<invalid> max=<invalid> spreadRatio=<invalid> highVarianceWarning=<invalid> invalidReports=4294967295',
     );
 
@@ -21121,13 +21263,24 @@ describe('[R111-4B R2] formatMultiRunSpreadSummary sparse-array DoS, non-plain-a
     sparseTwoRec['01'] = makePerfReport(999);
     sparseTwoRec['1.5'] = makePerfReport(999);
     sparseTwoRec['4294967295'] = makePerfReport(999);
-    const tTwoStart = performance.now();
-    const outTwo = formatMultiRunSpreadSummary(sparseTwo as unknown as MultiRunReportInput);
-    const elapsedTwo = performance.now() - tTwoStart;
-    expect(elapsedTwo, `distant sparse array took ${elapsedTwo.toFixed(2)}ms`).toBeLessThan(50);
-    expect(outTwo).toBe(
+    const resTwo = runSparseWithDeterministicGuards(sparseTwo, ['1', '500000', '999999998']);
+    expect(resTwo.holeAccesses, 'distant sparse array must not probe unpopulated holes').toBe(0);
+    expect(resTwo.ownKeyEnumCalls, 'distant sparse array must enumerate own keys once').toBe(1);
+    expect(
+      resTwo.ownPropCheckCalls,
+      'distant sparse array own-prop checks must stay O(ownKeys)',
+    ).toBeLessThanOrEqual(4);
+    expect(resTwo.output).toBe(
       '[MultiRunSpread] count=2 metric=combatFrameWorkMs.p50 min=1ms median=2ms max=3ms spreadRatio=100.0% highVarianceWarning=<invalid> invalidReports=999999998',
     );
+
+    // Generous secondary anti-DoS wall-clock ceiling across all 4 sparse arrays (~6.3B total length).
+    const totalSparseElapsedMs =
+      res10M.elapsedMs + res1B.elapsedMs + resMax.elapsedMs + resTwo.elapsedMs;
+    expect(
+      totalSparseElapsedMs,
+      `combined sparse-array DoS backstop took ${totalSparseElapsedMs.toFixed(2)}ms`,
+    ).toBeLessThan(2000);
 
     // 5. Dense valid array with extra non-index own string properties ignores them cleanly
     const denseExtra: unknown[] = [makePerfReport(2.0), makePerfReport(2.04), makePerfReport(2.08)];
@@ -22344,5 +22497,2988 @@ describe('[R113-2] Revoked-Proxy API safety, top-level exotic result hardening, 
     );
     expect(arrSpy.traps, 'reparented Array -> spyProxy must trigger 0 traps').toEqual([]);
     expect(arrSpy.leakedSymbols).toEqual([]);
+  });
+});
+
+describe('[R115-2 / R114-3] CLI readOwnIndexSafe, formatRunSummary/formatPolicyPairSummary hardening, Node v26 native brand probes, and rawSpreadRatio threshold parity', () => {
+  type SpreadInput = Parameters<typeof formatComparableHighVarianceWarning>[0];
+  type SpreadOptionsInput = Parameters<typeof formatComparableHighVarianceWarning>[2];
+  type MultiRunReportInput = Parameters<typeof formatMultiRunSpreadSummary>[0];
+  type PolicyPairEvalInput = Parameters<typeof formatPolicyPairSummary>[1];
+
+  const cleanP50 = evaluateMultiRunSpread([1.5, 1.55, 1.6], 0.15);
+  const cleanP95 = evaluateMultiRunSpread([2.0, 2.1, 2.2], 0.25);
+  const cleanP99 = evaluateMultiRunSpread([3.0, 3.1, 3.2], 0.35);
+
+  const makeCleanResult = (): Record<string, unknown> => ({
+    comparable: true,
+    issues: [],
+    thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+    spread: { ...cleanP50 },
+    simActiveSpread: { ...cleanP50 },
+    tailSpread: { p95: { ...cleanP95 }, p99: { ...cleanP99 } },
+    simActiveTailSpread: { p95: { ...cleanP95 }, p99: { ...cleanP99 } },
+    p50HighVarianceWarning: false,
+    tailHighVarianceWarning: false,
+  });
+
+  const makeValidRunReport = (): PlaytestRunReport => {
+    const stats10 = { count: 10, min: 1.0, avg: 1.5, p50: 1.5, p95: 2.0, p99: 2.5, max: 3.0 };
+    const dt9 = { count: 9, min: 4.0, avg: 4.0, p50: 4.0, p95: 4.0, p99: 4.0, max: 4.0 };
+    const gameplay: PlaytestRunReport['gameplay'] = {
+      outcome: 'victory',
+      turretId: 'ashrain',
+      simTurretId: 'ashrain',
+      policy: 'tactical',
+      selectedTurretConfirmed: 'ashrain',
+      unlockedCardCount: 16,
+      metaLoadStatus: 'ok',
+      seed: 20261220,
+      requestedSeed: 20261220,
+      startTide: null,
+      requestedStartTide: null,
+      stressTargetCount: null,
+      finalHp: 90,
+      maxHp: 100,
+      finalTide: 1,
+      finalTick: 10,
+      renderedFrames: 10,
+      warmupFrames: 0,
+      measuredFrames: 10,
+      combatFrames: 10,
+      kills: 4,
+      overheatCount: 0,
+      redlineFrames: 2,
+      redlineFrameRatio: 0.2,
+      overheatedFrames: 0,
+      overheatedFrameRatio: 0,
+      throttleTierFrames: [2, 8, 0, 0],
+      throttleDownCount: 0,
+      throttleUpCount: 0,
+      observedThrottleChanges: 0,
+      upgradesPickedCount: 0,
+      upgradesPicked: [],
+      appliedUpgrades: [],
+      preAppliedUpgrades: [],
+      bossEncountered: false,
+      bossDisplayName: null,
+      bossEncounters: [],
+      tideTimeline: [
+        {
+          tide: 1,
+          startTick: 0,
+          endTick: 10,
+          hpStart: 100,
+          hpEnd: 90,
+          hpLost: 10,
+          killsInTide: 4,
+          overheatsInTide: 0,
+          peakConcurrent: 4,
+          combatFrames: 10,
+          redlineFrames: 2,
+          overheatedFrames: 0,
+          throttleTierFrames: [2, 8, 0, 0],
+        },
+      ],
+      peakConcurrentByTide: { '1': 4 },
+      damageOverlapsPeak: 0,
+      consoleErrorCount: 0,
+      seenAshlingKinds: { crawler: 4 },
+      offeredCardIds: {},
+      unrecognizedAshlingKinds: [],
+      unrecognizedOfferedCardIds: [],
+      lastRunAshEarned: 0,
+      deathContext: null,
+    };
+    return {
+      schemaVersion: 1,
+      timestampIso: '2026-12-20T00:00:00.000Z',
+      url: 'http://127.0.0.1:4173/?seed=20261220',
+      mode: 'normal',
+      policy: 'tactical',
+      noHitstop: false,
+      ticksPerFrame: 1,
+      environment: {
+        gitCommit: '01234567',
+        gitDirty: false,
+        gameTreeHash: 'abcdef123456',
+        gameDirty: false,
+        qaHarnessTreeHash: '123456abcdef',
+        qaHarnessDirty: false,
+        phaserMode: 'slim',
+        unlockAllCards: false,
+        startTide: null,
+        screenshotsEnabled: false,
+        pace: 'fast',
+        policy: 'tactical',
+        policyVersion: 'tactical-v2',
+        chromeFlags: ['--headless=new'],
+        chromeVersion: 'HeadlessChrome/158.0.0.0',
+        rendererType: 'webgl2',
+        webglVendor: 'Google Inc.',
+        webglRenderer: 'ANGLE',
+        crossOriginIsolated: true,
+        timerResolutionMs: 0.005,
+        reducedMotion: false,
+        mobileUserAgent: null,
+        nodeVersion: 'v26.0.0',
+        platform: 'win32',
+        viewport: {
+          width: 1280,
+          height: 720,
+          dpr: 1,
+          mobile: false,
+          backingWidth: 1280,
+          backingHeight: 720,
+          textResolution: 1,
+        },
+      },
+      gameplay,
+      difficultyGate: evaluateDifficultyGate(gameplay, 'normal'),
+      performance: {
+        wallDurationMs: 40,
+        combatWallDurationMs: 40,
+        screenshotPauseMs: 0,
+        warmupFrames: 0,
+        measuredFrames: 10,
+        hitstopFrozenFrames: 0,
+        hitstopFrozenFrameRatio: 0,
+        effectiveFps: 250,
+        combatEffectiveFps: 250,
+        rafDtMs: dt9,
+        frameWorkMs: stats10,
+        combatRafDtMs: dt9,
+        combatFrameWorkMs: stats10,
+        simActiveCombatFrameWorkMs: stats10,
+        perfByTide: {
+          '1': {
+            combatFrames: 10,
+            simActiveCombatFrames: 10,
+            peakConcurrent: 4,
+            frameWorkMs: stats10,
+            simActiveFrameWorkMs: stats10,
+          },
+        },
+        longTaskCount: 0,
+        maxLongTaskMs: 0,
+        bootLongTaskCount: 0,
+        bootMaxLongTaskMs: 0,
+        combatLongTaskCount: 0,
+        combatMaxLongTaskMs: 0,
+        combatLongTasks: [],
+        heapSamplesMb: [],
+        heapTimeline: [],
+        heapPeakMb: null,
+        cdpJsHeapUsedMb: 20,
+        cdpJsHeapTotalMb: 32,
+        cdpPostGcStartMb: 18,
+        cdpPostGcStartFrame: 0,
+        cdpPostGcEndMb: 20,
+        cdpPostGcEndFrame: 10,
+        cdpRetainedDeltaMb: 2,
+        cdpHeapTimeline: [
+          { frame: 0, tide: 1, usedMb: 18 },
+          { frame: 10, tide: 1, usedMb: 20 },
+        ],
+        heapSummarySource: 'cdp_timeline',
+        heapSummary: computeHeapSummary([
+          { frame: 0, usedMb: 18 },
+          { frame: 10, usedMb: 20 },
+        ]),
+        cdpHeapSummary: computeHeapSummary([
+          { frame: 0, usedMb: 18 },
+          { frame: 10, usedMb: 20 },
+        ]),
+      },
+      consoleErrors: [],
+      screenshots: [],
+    };
+  };
+
+  it('[R115-2.1] protects array indexing, summary fields, and single-read invariants across validateRunReport, finalizeCliDeterminismVerification, printConsoleErrors, and formatRunSummary', async () => {
+    const cleanRep = makeValidRunReport();
+    expect(validateRunReport('clean', cleanRep).ok).toBe(true);
+
+    const makeThrowingIndexProxy = (): unknown[] =>
+      new Proxy<unknown[]>([{}], {
+        get(_target, prop) {
+          if (prop === 'length') {
+            return 1;
+          }
+          throw new Error(`boom-get-${String(prop)}`);
+        },
+      });
+    const makeThrowingGopdProxy = (): unknown[] =>
+      new Proxy<unknown[]>([{}], {
+        getOwnPropertyDescriptor() {
+          throw new Error('boom-gopd');
+        },
+      });
+    const makeThrowingGetterArray = (): unknown[] => {
+      const arr: unknown[] = [];
+      Object.defineProperty(arr, 0, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error('boom-elem-getter');
+        },
+      });
+      return arr;
+    };
+
+    const hostileArrays: readonly [string, () => unknown[]][] = [
+      ['throwing-get-proxy', makeThrowingIndexProxy],
+      ['throwing-gopd-proxy', makeThrowingGopdProxy],
+      ['throwing-elem-getter', makeThrowingGetterArray],
+    ];
+
+    for (const [label, makeHostileArr] of hostileArrays) {
+      const badConsoleRep = {
+        ...cleanRep,
+        consoleErrors: makeHostileArr(),
+      } as unknown as PlaytestRunReport;
+
+      let vr: ReturnType<typeof validateRunReport> | undefined;
+      expect(() => {
+        vr = validateRunReport('run1', badConsoleRep);
+      }, `validateRunReport ${label} must not throw`).not.toThrow();
+      expect(vr?.ok, `validateRunReport ${label} must fail closed`).toBe(false);
+      expect(vr?.errors.join(' | '), `validateRunReport ${label} error`).toContain(
+        label.includes('proxy') ? 'Invalid consoleErrors: expected array (got proxy)' : 'consoleErrors[0]',
+      );
+
+      const verif = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261220, mode: 'normal' },
+        cleanRep,
+        makeValidRunReport(),
+      );
+      let detRes: ReturnType<typeof finalizeCliDeterminismVerification> | undefined;
+      expect(() => {
+        detRes = finalizeCliDeterminismVerification({
+          ...verif,
+          run1: badConsoleRep,
+        });
+      }, `finalizeCliDeterminismVerification ${label} must not throw`).not.toThrow();
+      expect(detRes?.report.verified, `finalizeCliDeterminismVerification ${label}`).toBe(false);
+      expect(detRes?.run1Validation.ok, `run1Validation ${label}`).toBe(false);
+    }
+
+    const cliMod = await import('../../tools/playtest/cli.ts');
+    expect(typeof (cliMod as Record<string, unknown>)['printConsoleErrors']).toBe('function');
+    const printConsoleErrorsFn = (cliMod as unknown as {
+      readonly printConsoleErrors: (label: string, report: PlaytestRunReport) => void;
+    }).printConsoleErrors;
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      for (const [label, makeHostileArr] of hostileArrays) {
+        const badConsoleRep = {
+          ...cleanRep,
+          consoleErrors: makeHostileArr(),
+        } as unknown as PlaytestRunReport;
+        expect(() => {
+          printConsoleErrorsFn('run1', badConsoleRep);
+        }, `printConsoleErrors ${label} must not throw`).not.toThrow();
+      }
+    } finally {
+      errSpy.mockRestore();
+    }
+
+    // Throwing getters across formatRunSummary fields & nested arrays must never crash
+    const throwingGameplay: Record<string, unknown> = {
+      ...cleanRep.gameplay,
+    };
+    for (const key of [
+      'peakConcurrentByTide',
+      'seenAshlingKinds',
+      'tideTimeline',
+      'bossEncounters',
+      'throttleTierFrames',
+      'outcome',
+      'turretId',
+      'simTurretId',
+      'startTide',
+      'combatFrames',
+      'unrecognizedAshlingKinds',
+      'unrecognizedOfferedCardIds',
+      'preAppliedUpgrades',
+    ]) {
+      Object.defineProperty(throwingGameplay, key, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error(`boom-gameplay-${key}`);
+        },
+      });
+    }
+    const throwingReport: Record<string, unknown> = {
+      ...cleanRep,
+      gameplay: throwingGameplay,
+      performance: Object.defineProperties(
+        { ...cleanRep.performance },
+        {
+          wallDurationMs: { enumerable: true, get() { throw new Error('boom-wall'); } },
+          screenshotPauseMs: { enumerable: true, get() { throw new Error('boom-pause'); } },
+          warmupFrames: { enumerable: true, get() { throw new Error('boom-warmup'); } },
+          combatEffectiveFps: { enumerable: true, get() { throw new Error('boom-fps'); } },
+        },
+      ),
+      environment: Object.defineProperties(
+        { ...cleanRep.environment },
+        {
+          gameTreeHash: { enumerable: true, get() { throw new Error('boom-hash'); } },
+          policyVersion: { enumerable: true, get() { throw new Error('boom-policy'); } },
+        },
+      ),
+      difficultyGate: Object.defineProperties(
+        { ...cleanRep.difficultyGate },
+        {
+          hpLostThroughTide10: { enumerable: true, get() { throw new Error('boom-hp10'); } },
+        },
+      ),
+    };
+    Object.defineProperty(throwingReport, 'screenshots', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('boom-screenshots');
+      },
+    });
+    Object.defineProperty(throwingReport, 'mode', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('boom-mode');
+      },
+    });
+
+    let throwingSummary = '';
+    expect(() => {
+      throwingSummary = formatRunSummary(
+        'throwing',
+        throwingReport as unknown as PlaytestRunReport,
+      );
+    }, 'formatRunSummary with throwing getters must not throw').not.toThrow();
+    expect(throwingSummary).toContain('peaksByTide: <invalid>');
+    expect(throwingSummary).toContain('seenKinds=<invalid>');
+    expect(throwingSummary).toContain('hpByTide: <invalid>');
+    expect(throwingSummary).toContain('boss=<invalid>');
+    expect(throwingSummary).toContain('screenshots (<invalid>): <invalid>');
+
+    // Hostile throwing arrays in tideTimeline / bossEncounters / screenshots / throttleTierFrames / difficultyGate.alarms
+    for (const [label, makeHostileArr] of hostileArrays) {
+      const hostileNestedRep = {
+        ...cleanRep,
+        screenshots: makeHostileArr(),
+        difficultyGate: {
+          evaluated: true,
+          passed: false,
+          hpLostThroughTide10: 10,
+          alarms: makeHostileArr(),
+        },
+        gameplay: {
+          ...cleanRep.gameplay,
+          tideTimeline: makeHostileArr(),
+          bossEncounters: makeHostileArr(),
+          throttleTierFrames: makeHostileArr(),
+        },
+      } as unknown as PlaytestRunReport;
+      let out = '';
+      expect(() => {
+        out = formatRunSummary(`hostile-${label}`, hostileNestedRep);
+      }, `formatRunSummary hostile arrays (${label}) must not throw`).not.toThrow();
+      expect(out).toContain('hpByTide: <invalid>');
+      expect(out).toContain('boss=<invalid>');
+      expect(out).toContain(
+        label.includes('proxy')
+          ? 'screenshots (<invalid>): <invalid>'
+          : 'screenshots (1): <invalid>',
+      );
+    }
+
+    // Single-read invariant across formatRunSummary fields (0 double-reads!)
+    const readCounts: Record<string, number> = {};
+    const trackGetter = (
+      target: Record<string, unknown>,
+      key: string,
+      value: unknown,
+    ): void => {
+      readCounts[key] = 0;
+      Object.defineProperty(target, key, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          readCounts[key] = (readCounts[key] ?? 0) + 1;
+          return value;
+        },
+      });
+    };
+    const trackedThrottleArr: unknown[] = [2, 8, 0, 0];
+    let throttle0Reads = 0;
+    Object.defineProperty(trackedThrottleArr, 0, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throttle0Reads += 1;
+        return 2;
+      },
+    });
+    const singleReadGameplay: Record<string, unknown> = { ...cleanRep.gameplay };
+    trackGetter(singleReadGameplay, 'peakConcurrentByTide', { '1': 4 });
+    trackGetter(singleReadGameplay, 'seenAshlingKinds', { crawler: 4 });
+    trackGetter(singleReadGameplay, 'tideTimeline', cleanRep.gameplay.tideTimeline);
+    trackGetter(singleReadGameplay, 'bossEncounters', [{ tide: 5, defeated: true }]);
+    trackGetter(singleReadGameplay, 'throttleTierFrames', trackedThrottleArr);
+    trackGetter(singleReadGameplay, 'startTide', 3);
+    trackGetter(singleReadGameplay, 'combatFrames', 10);
+    const singleReadPerf: Record<string, unknown> = { ...cleanRep.performance };
+    trackGetter(singleReadPerf, 'screenshotPauseMs', 12);
+    trackGetter(singleReadPerf, 'warmupFrames', 5);
+    trackGetter(singleReadPerf, 'wallDurationMs', 250);
+    const singleReadReport: Record<string, unknown> = {
+      ...cleanRep,
+      gameplay: singleReadGameplay,
+      performance: singleReadPerf,
+    };
+    trackGetter(singleReadReport, 'screenshots', [
+      { key: 'end', path: 'end.png', bytes: 4096 },
+    ]);
+
+    const trackedSummary = formatRunSummary(
+      'single-read',
+      singleReadReport as unknown as PlaytestRunReport,
+    );
+    expect(trackedSummary).toContain('peaksByTide: T1:4');
+    expect(trackedSummary).toContain('seenKinds=crawler:4');
+    expect(trackedSummary).toContain('t0=20.0%');
+    expect(trackedSummary).toContain('boss=T5:defeated');
+    expect(trackedSummary).toContain('screenshots (1): end=end.png(4096B)');
+    for (const [field, count] of Object.entries(readCounts)) {
+      expect(count, `formatRunSummary must read ${field} exactly once`).toBe(1);
+    }
+    expect(throttle0Reads, 'formatRunSummary must read throttleTierFrames[0] exactly once').toBe(1);
+  });
+
+  it('[R115-2.2] formatPolicyPairSummary eliminates bare reads, throwing Proxy/getter crashes, and prototype-chain forged PASS', () => {
+    const cleanRep = makeValidRunReport();
+
+    // 1. Prototype-chain forged PASS (0 own properties) MUST NOT print passed=true / 50.0% / alarms=0
+    const forgedPairEval = Object.create({
+      passed: true,
+      tacticalTier0Ratio: 0.5,
+      alarms: [],
+    }) as PolicyPairEvalInput;
+    const forgedReport = {
+      ...cleanRep,
+      gameplay: Object.create({
+        turretId: 'ashrain',
+        redlineFrames: 5,
+        combatFrames: 10,
+        redlineFrameRatio: 0.5,
+      }),
+    } as unknown as PlaytestRunReport;
+
+    const forgedSummary = formatPolicyPairSummary(forgedReport, forgedPairEval);
+    expect(forgedSummary).not.toContain('passed=true');
+    expect(forgedSummary).not.toContain('tacticalTier0Ratio=50.0%');
+    expect(forgedSummary).not.toContain('alarms=0');
+    expect(forgedSummary).not.toContain('turret=ashrain');
+    expect(forgedSummary).not.toContain('redline=50.0%');
+    expect(forgedSummary).toBe(
+      '[PolicyPairGate] turret=n/a passed=undefined tacticalTier0Ratio=n/a redline=n/a alarms=n/a',
+    );
+
+    // 2. Throwing gameplay getter, throwing pairEval getters, and throwing live Proxy inputs never throw (0 traps on Proxy)
+    const throwingGameplayRep: Record<string, unknown> = {};
+    Object.defineProperty(throwingGameplayRep, 'gameplay', {
+      enumerable: true,
+      get() {
+        throw new Error('boom-gameplay');
+      },
+    });
+    const throwingPairEval: Record<string, unknown> = {};
+    for (const key of ['passed', 'tacticalTier0Ratio', 'alarms']) {
+      Object.defineProperty(throwingPairEval, key, {
+        enumerable: true,
+        get() {
+          throw new Error(`boom-${key}`);
+        },
+      });
+    }
+    let outThrowing = '';
+    expect(() => {
+      outThrowing = formatPolicyPairSummary(
+        throwingGameplayRep as unknown as PlaytestRunReport,
+        throwingPairEval as unknown as PolicyPairEvalInput,
+      );
+    }).not.toThrow();
+    expect(outThrowing).not.toContain('passed=true');
+    expect(outThrowing).toContain('turret=n/a');
+    expect(outThrowing).toContain('tacticalTier0Ratio=n/a');
+    expect(outThrowing).toContain('alarms=n/a');
+
+    const proxyTraps: string[] = [];
+    const makeThrowingSpyProxy = (target: object): unknown =>
+      new Proxy(
+        target,
+        new Proxy<ProxyHandler<object>>(
+          {},
+          {
+            get(_t, trapName) {
+              return () => {
+                proxyTraps.push(String(trapName));
+                throw new Error(`boom-trap-${String(trapName)}`);
+              };
+            },
+          },
+        ),
+      );
+    let outProxy = '';
+    expect(() => {
+      outProxy = formatPolicyPairSummary(
+        makeThrowingSpyProxy(cleanRep) as unknown as PlaytestRunReport,
+        makeThrowingSpyProxy({
+          passed: true,
+          tacticalTier0Ratio: 0.5,
+          alarms: [],
+        }) as unknown as PolicyPairEvalInput,
+      );
+    }).not.toThrow();
+    expect(proxyTraps, 'formatPolicyPairSummary must trigger 0 traps on live Proxy inputs').toEqual(
+      [],
+    );
+    expect(outProxy).toBe(
+      '[PolicyPairGate] turret=n/a passed=undefined tacticalTier0Ratio=n/a redline=n/a alarms=n/a',
+    );
+
+    // 3. Throwing element getter inside alarms array fails closed without throwing
+    const throwingAlarmsArr: unknown[] = [];
+    Object.defineProperty(throwingAlarmsArr, 0, {
+      enumerable: true,
+      get() {
+        throw new Error('boom-alarm-0');
+      },
+    });
+    let outBadAlarm = '';
+    expect(() => {
+      outBadAlarm = formatPolicyPairSummary(cleanRep, {
+        passed: false,
+        tacticalTier0Ratio: 0.2,
+        alarms: throwingAlarmsArr,
+      } as unknown as PolicyPairEvalInput);
+    }).not.toThrow();
+    expect(outBadAlarm).toContain('alarms=<invalid>');
+
+    // 4. Single-read check on tacticalReport.gameplay & clean control
+    let gameplayReads = 0;
+    const singleReadRep: Record<string, unknown> = {};
+    Object.defineProperty(singleReadRep, 'gameplay', {
+      enumerable: true,
+      get() {
+        gameplayReads += 1;
+        return cleanRep.gameplay;
+      },
+    });
+    const cleanPairLine = formatPolicyPairSummary(
+      singleReadRep as unknown as PlaytestRunReport,
+      { passed: true, tacticalTier0Ratio: 0.5, alarms: [] },
+    );
+    expect(gameplayReads, 'formatPolicyPairSummary must read gameplay once').toBe(1);
+    expect(cleanPairLine).toBe(
+      '[PolicyPairGate] turret=ashrain passed=true tacticalTier0Ratio=50.0% redline=20.0% alarms=0',
+    );
+  });
+
+  it('[R115-2.3] loadNativeBrandProbes blocks all 11+ Node v26 reparented built-in/WebIDL classes with 0 Proxy traps, 0 Symbol leaks, 0 IteratorHelper exhaustion, and 0 handle leaks', () => {
+    const cleanResult = makeCleanResult() as unknown as SpreadInput;
+    const validOptsObj = { tailP95WarnThresholdRatio: 0.25, tailP99WarnThresholdRatio: 0.35 };
+    const getHandleCount = (): number => {
+      const fn: unknown = Reflect.get(process, '_getActiveHandles');
+      if (typeof fn !== 'function') {
+        return 0;
+      }
+      const handles: unknown = Reflect.apply(fn as () => unknown, process, []);
+      return Array.isArray(handles) ? handles.length : 0;
+    };
+
+    const handlesBefore = getHandleCount();
+
+    const makeReparentedNode26Builtins = (
+      targetProto: object | null,
+    ): readonly [string, object, (() => void)?][] => {
+      const reparent = <T extends object>(inst: T): T =>
+        Object.setPrototypeOf(inst, targetProto) as T;
+
+      const mc = new MessageChannel();
+      mc.port1.close();
+      mc.port2.close();
+
+      const rs1 = new ReadableStream();
+      const reader = rs1.getReader();
+
+      const rs1Released = new ReadableStream();
+      const releasedReader = rs1Released.getReader();
+      releasedReader.releaseLock();
+
+      const rs2 = new ReadableStream({ type: 'bytes' });
+      const byobReader = rs2.getReader({ mode: 'byob' });
+
+      const ws = new WritableStream();
+      const writer = ws.getWriter();
+
+      const wsReleased = new WritableStream();
+      const releasedWriter = wsReleased.getWriter();
+      releasedWriter.releaseLock();
+
+      const pm = performance.mark('r115-2-mark');
+      const pmeas = performance.measure('r115-2-measure', 'r115-2-mark');
+      performance.clearMarks('r115-2-mark');
+      performance.clearMeasures('r115-2-measure');
+
+      const entries: [string, object, (() => void)?][] = [
+        ['MessagePort(port1)', reparent(mc.port1)],
+        ['MessagePort(port2)', reparent(mc.port2)],
+        ['ByteLengthQueuingStrategy', reparent(new ByteLengthQueuingStrategy({ highWaterMark: 16 }))],
+        ['CountQueuingStrategy', reparent(new CountQueuingStrategy({ highWaterMark: 4 }))],
+        [
+          'ReadableStreamDefaultReader(locked)',
+          reparent(reader),
+          () => {
+            Object.setPrototypeOf(reader, ReadableStreamDefaultReader.prototype);
+            reader.releaseLock();
+          },
+        ],
+        ['ReadableStreamDefaultReader(released)', reparent(releasedReader)],
+        [
+          'ReadableStreamBYOBReader',
+          reparent(byobReader),
+          () => {
+            Object.setPrototypeOf(byobReader, ReadableStreamBYOBReader.prototype);
+            byobReader.releaseLock();
+          },
+        ],
+        [
+          'WritableStreamDefaultWriter(locked)',
+          reparent(writer),
+          () => {
+            Object.setPrototypeOf(writer, WritableStreamDefaultWriter.prototype);
+            writer.releaseLock();
+          },
+        ],
+        ['WritableStreamDefaultWriter(released)', reparent(releasedWriter)],
+        ['PerformanceMark', reparent(pm)],
+        ['PerformanceMeasure', reparent(pmeas)],
+      ];
+
+      if (typeof Object.getOwnPropertyDescriptor(MessageChannel.prototype, 'port1')?.get === 'function') {
+        entries.push(['MessageChannel', reparent(mc)]);
+      }
+
+      const urlPatternCtor: unknown = Reflect.get(globalThis, 'URLPattern');
+      if (typeof urlPatternCtor === 'function') {
+        entries.push([
+          'URLPattern',
+          reparent(
+            Reflect.construct(urlPatternCtor as new (init: object) => object, [{ pathname: '/a' }]),
+          ),
+        ]);
+      }
+
+      const wasmNs: unknown = Reflect.get(globalThis, 'WebAssembly');
+      if (typeof wasmNs === 'object' && wasmNs !== null) {
+        const memCtor: unknown = Reflect.get(wasmNs, 'Memory');
+        if (typeof memCtor === 'function') {
+          entries.push([
+            'WebAssembly.Memory',
+            reparent(Reflect.construct(memCtor as new (d: object) => object, [{ initial: 1 }])),
+          ]);
+        }
+        const tableCtor: unknown = Reflect.get(wasmNs, 'Table');
+        if (typeof tableCtor === 'function') {
+          entries.push([
+            'WebAssembly.Table',
+            reparent(
+              Reflect.construct(tableCtor as new (d: object) => object, [
+                { initial: 1, element: 'anyfunc' },
+              ]),
+            ),
+          ]);
+        }
+        const globalCtor: unknown = Reflect.get(wasmNs, 'Global');
+        if (typeof globalCtor === 'function') {
+          entries.push([
+            'WebAssembly.Global',
+            reparent(
+              Reflect.construct(globalCtor as new (d: object, v: number) => object, [
+                { value: 'i32', mutable: false },
+                42,
+              ]),
+            ),
+          ]);
+        }
+        const modCtor: unknown = Reflect.get(wasmNs, 'Module');
+        const instCtor: unknown = Reflect.get(wasmNs, 'Instance');
+        if (typeof modCtor === 'function') {
+          const minimalWasm = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+          const modObj = Reflect.construct(modCtor as new (b: Uint8Array) => object, [minimalWasm]);
+          if (typeof instCtor === 'function') {
+            const instObj = Reflect.construct(instCtor as new (m: object) => object, [modObj]);
+            entries.push(['WebAssembly.Instance', reparent(instObj)]);
+          }
+          entries.push(['WebAssembly.Module', reparent(modObj)]);
+        }
+      }
+
+      const temporalObj: unknown = Reflect.get(globalThis, 'Temporal');
+      if (typeof temporalObj === 'object' && temporalObj !== null) {
+        const temporalSpecs: readonly [string, unknown][] = [
+          ['PlainDate', '2026-12-20'],
+          ['Instant', '2026-12-20T00:00:00Z'],
+          ['Duration', { seconds: 5 }],
+          ['PlainTime', '12:34:56'],
+          ['PlainDateTime', '2026-12-20T12:34:56'],
+          ['ZonedDateTime', '2026-12-20T12:34:56[UTC]'],
+          ['PlainYearMonth', '2026-12'],
+          ['PlainMonthDay', '12-20'],
+        ];
+        for (const [tName, tArg] of temporalSpecs) {
+          const ctor: unknown = Reflect.get(temporalObj, tName);
+          if (typeof ctor === 'function') {
+            const fromFn: unknown = Reflect.get(ctor, 'from');
+            if (typeof fromFn === 'function') {
+              const inst = Reflect.apply(
+                fromFn as (arg: unknown) => object,
+                ctor,
+                [tArg],
+              );
+              entries.push([`Temporal.${tName}`, reparent(inst)]);
+            }
+          }
+        }
+      }
+
+      return entries;
+    };
+
+    for (const [protoLabel, targetProto] of [
+      ['Object.prototype', Object.prototype],
+      ['null', null],
+    ] as const) {
+      for (const [name, inst, cleanup] of makeReparentedNode26Builtins(targetProto)) {
+        const tag = `${name}@${protoLabel}`;
+        try {
+          const payloadSpread = Object.assign(inst, cleanP50);
+          const spreadRes = {
+            ...makeCleanResult(),
+            spread: payloadSpread,
+          } as unknown as SpreadInput;
+          expect(
+            formatComparableHighVarianceWarning(spreadRes),
+            `${tag} in spread warning`,
+          ).toContain('invalid sample(s): p50(entry=<invalid>, got [object])');
+          expect(
+            formatComparableMultiRunSpreadSummary(spreadRes),
+            `${tag} in spread summary`,
+          ).toContain('highVarianceWarning=<invalid>');
+
+          const payloadOpt = Object.assign(inst, validOptsObj) as unknown as SpreadOptionsInput;
+          expect(
+            formatComparableHighVarianceWarning(cleanResult, undefined, payloadOpt),
+            `${tag} in options warning`,
+          ).toContain('override=<invalid>');
+          expect(
+            formatComparableMultiRunSpreadSummary(cleanResult, undefined, payloadOpt),
+            `${tag} in options summary`,
+          ).toContain('thresholds=<invalid:fallback-defaults>');
+
+          const protoWrapped = Object.assign(
+            Object.create(inst) as Record<string, unknown>,
+            cleanP50,
+          );
+          expect(
+            formatComparableHighVarianceWarning({
+              ...makeCleanResult(),
+              spread: protoWrapped,
+            } as unknown as SpreadInput),
+            `Object.create(${tag}) warning`,
+          ).toContain('invalid sample(s): p50(entry=<invalid>, got [object])');
+        } finally {
+          cleanup?.();
+        }
+      }
+    }
+
+    // IteratorHelper: reparented to Object.prototype, null, and Object.create(reparented)
+    // MUST be rejected with ZERO mapper calls and ZERO iterator exhaustion!
+    const iterProto: unknown = Reflect.get(globalThis, 'Iterator');
+    if (typeof iterProto === 'function') {
+      for (const [protoLabel, targetProto] of [
+        ['Object.prototype', Object.prototype],
+        ['null', null],
+      ] as const) {
+        let mapperCalls = 0;
+        const arrIter = [10, 20].values() as unknown as {
+          map: (fn: (x: number) => number) => Iterator<number>;
+        };
+        const helper = arrIter.map((x: number) => {
+          mapperCalls += 1;
+          return x * 2;
+        });
+        const origHelperProto = Object.getPrototypeOf(helper) as object;
+        Object.setPrototypeOf(helper, targetProto);
+        Object.assign(helper, cleanP50);
+
+        const helperRes = {
+          ...makeCleanResult(),
+          spread: helper,
+        } as unknown as SpreadInput;
+        expect(
+          formatComparableHighVarianceWarning(helperRes),
+          `IteratorHelper@${protoLabel} warning`,
+        ).toContain('invalid sample(s): p50(entry=<invalid>, got [object])');
+        expect(
+          formatComparableMultiRunSpreadSummary(helperRes),
+          `IteratorHelper@${protoLabel} summary`,
+        ).toContain('highVarianceWarning=<invalid>');
+
+        const wrappedHelper = Object.assign(
+          Object.create(helper) as Record<string, unknown>,
+          cleanP50,
+        );
+        expect(
+          formatComparableHighVarianceWarning({
+            ...makeCleanResult(),
+            spread: wrappedHelper,
+          } as unknown as SpreadInput),
+          `Object.create(IteratorHelper@${protoLabel}) warning`,
+        ).toContain('invalid sample(s): p50(entry=<invalid>, got [object])');
+
+        expect(
+          mapperCalls,
+          `IteratorHelper@${protoLabel} brand probe must NOT invoke mapper`,
+        ).toBe(0);
+        Object.setPrototypeOf(helper, origHelperProto);
+        expect(
+          helper.next(),
+          `IteratorHelper@${protoLabel} must NOT be exhausted by brand probe`,
+        ).toEqual({ value: 20, done: false });
+        expect(mapperCalls).toBe(1);
+      }
+    }
+
+    // Array Iterator & String Iterator (reparented to Object.prototype, null, and Object.create):
+    // MUST be rejected with ZERO exhaustion!
+    for (const [protoLabel, targetProto] of [
+      ['Object.prototype', Object.prototype],
+      ['null', null],
+    ] as const) {
+      const iterCases: readonly [string, Iterator<unknown>, unknown][] = [
+        ['ArrayIterator', [101, 202].values(), 101],
+        ['StringIterator', 'ab'[Symbol.iterator](), 'a'],
+      ];
+      for (const [iterName, iterInst, firstExpected] of iterCases) {
+        const origProto = Object.getPrototypeOf(iterInst) as object;
+        Object.setPrototypeOf(iterInst, targetProto);
+        Object.assign(iterInst, cleanP50);
+        expect(
+          formatComparableHighVarianceWarning({
+            ...makeCleanResult(),
+            spread: iterInst,
+          } as unknown as SpreadInput),
+          `${iterName}@${protoLabel} warning`,
+        ).toContain('invalid sample(s): p50(entry=<invalid>, got [object])');
+        expect(
+          formatComparableMultiRunSpreadSummary({
+            ...makeCleanResult(),
+            spread: iterInst,
+          } as unknown as SpreadInput),
+          `${iterName}@${protoLabel} summary`,
+        ).toContain('highVarianceWarning=<invalid>');
+        expect(
+          formatComparableHighVarianceWarning({
+            ...makeCleanResult(),
+            spread: Object.assign(Object.create(iterInst) as Record<string, unknown>, cleanP50),
+          } as unknown as SpreadInput),
+          `Object.create(${iterName}@${protoLabel}) warning`,
+        ).toContain('invalid sample(s): p50(entry=<invalid>, got [object])');
+        Object.setPrototypeOf(iterInst, origProto);
+        expect(
+          iterInst.next(),
+          `${iterName}@${protoLabel} must NOT be exhausted by brand probe`,
+        ).toEqual({ value: firstExpected, done: false });
+      }
+    }
+
+    // Guardrail: 0 Proxy traps & 0 Symbol leaks on Object.create(spyProxy) and lookalike { port1: spyProxy, port2: spyProxy }
+    const makeSpyProxy = (): {
+      readonly proxy: object;
+      readonly traps: string[];
+      readonly leakedSymbols: symbol[];
+    } => {
+      const traps: string[] = [];
+      const leakedSymbols: symbol[] = [];
+      const handler: ProxyHandler<object> = new Proxy<ProxyHandler<object>>(
+        {},
+        {
+          get(_t, trapName) {
+            return (...args: unknown[]) => {
+              traps.push(String(trapName));
+              if (trapName === 'get' && typeof args[1] === 'symbol') {
+                leakedSymbols.push(args[1]);
+              }
+              const reflectFn: unknown = Reflect.get(Reflect, trapName);
+              if (typeof reflectFn === 'function') {
+                return Reflect.apply(
+                  reflectFn as (...fnArgs: readonly unknown[]) => unknown,
+                  Reflect,
+                  args,
+                );
+              }
+              return undefined;
+            };
+          },
+        },
+      );
+      return { proxy: new Proxy({}, handler), traps, leakedSymbols };
+    };
+
+    const protoSpy = makeSpyProxy();
+    const protoSpyPayload = Object.assign(
+      Object.create(protoSpy.proxy) as Record<string, unknown>,
+      cleanP50,
+    );
+    protoSpy.traps.length = 0;
+    protoSpy.leakedSymbols.length = 0;
+    expect(
+      formatComparableHighVarianceWarning({
+        ...makeCleanResult(),
+        spread: protoSpyPayload,
+      } as unknown as SpreadInput),
+    ).toContain('invalid sample(s): p50(entry=<invalid>, got [object])');
+    expect(protoSpy.traps).toEqual([]);
+    expect(protoSpy.leakedSymbols).toEqual([]);
+
+    const portSpy = makeSpyProxy();
+    const plainWithProxyPorts = {
+      ...cleanP50,
+      port1: portSpy.proxy,
+      port2: portSpy.proxy,
+    };
+    portSpy.traps.length = 0;
+    portSpy.leakedSymbols.length = 0;
+    expect(
+      formatComparableHighVarianceWarning({
+        ...makeCleanResult(),
+        spread: plainWithProxyPorts,
+      } as unknown as SpreadInput),
+    ).toBeNull();
+    expect(portSpy.traps, 'MessageChannel probe must trigger 0 traps on plain { port1: spyProxy }').toEqual([]);
+    expect(portSpy.leakedSymbols).toEqual([]);
+
+    // Guardrail: 0 false positives on plain {} / Object.create(null) carrying lookalike properties
+    const lookalikePlain = {
+      ...cleanP50,
+      port1: {},
+      port2: {},
+      highWaterMark: 16,
+      closed: Promise.resolve(),
+      desiredSize: 1,
+      entryType: 'mark',
+      name: 'm',
+      startTime: 0,
+      detail: null,
+      protocol: 'https',
+      year: 2026,
+      epochNanoseconds: 0n,
+      years: 1,
+    };
+    const lookalikeNullProto = Object.assign(
+      Object.create(null) as Record<string, unknown>,
+      lookalikePlain,
+    );
+    expect(
+      formatComparableHighVarianceWarning({
+        ...makeCleanResult(),
+        spread: lookalikePlain,
+        simActiveSpread: lookalikeNullProto,
+      } as unknown as SpreadInput),
+    ).toBeNull();
+    expect(
+      formatComparableMultiRunSpreadSummary({
+        ...makeCleanResult(),
+        spread: lookalikePlain,
+        simActiveSpread: lookalikeNullProto,
+      } as unknown as SpreadInput),
+    ).toContain('highVarianceWarning=false tailHighVarianceWarning=false');
+
+    // Guardrail: 0 active handle leaks
+    const handlesAfter = getHandleCount();
+    expect(handlesAfter - handlesBefore, 'native brand probes must leak 0 active handles').toBe(0);
+  });
+
+  it('[R114-3] evaluateFloat64MultiRunSpread uses unrounded rawSpreadRatio for highVarianceWarning while preserving 4-decimal display rounding', () => {
+    const makePerf = (p50: number): Pick<PlaytestRunReport, 'performance'> =>
+      ({
+        performance: {
+          combatFrameWorkMs: { p50 },
+        },
+      }) as unknown as Pick<PlaytestRunReport, 'performance'>;
+
+    // 1. (11.622 - 10) / 10.811 = 0.15003237... > 0.15 (rounds to 0.1500 / 15.0%)
+    const justAbove15 = formatMultiRunSpreadSummary(
+      [makePerf(10), makePerf(11.622)] as unknown as MultiRunReportInput,
+      0.15,
+    );
+    expect(justAbove15).toContain('spreadRatio=15.0%');
+    expect(justAbove15).toContain('highVarianceWarning=true');
+
+    // Control: (11.621 - 10) / 10.8105 = 0.1499468... <= 0.15
+    const justBelow15 = formatMultiRunSpreadSummary(
+      [makePerf(10), makePerf(11.621)] as unknown as MultiRunReportInput,
+      0.15,
+    );
+    expect(justBelow15).toContain('highVarianceWarning=false');
+
+    // 2. (10.0004 - 10) / 10.0002 = 3.99992e-5 > 1e-5 (rounds to 0.0000 / 0.0%)
+    const tinyThresholdExceeded = formatMultiRunSpreadSummary(
+      [makePerf(10), makePerf(10.0004)] as unknown as MultiRunReportInput,
+      1e-5,
+    );
+    expect(tinyThresholdExceeded).toContain('spreadRatio=0.0%');
+    expect(tinyThresholdExceeded).toContain('highVarianceWarning=true');
+
+    // Control: identical samples with tiny threshold remain false
+    const tinyThresholdExact = formatMultiRunSpreadSummary(
+      [makePerf(10), makePerf(10)] as unknown as MultiRunReportInput,
+      1e-5,
+    );
+    expect(tinyThresholdExact).toContain('highVarianceWarning=false');
+  });
+});
+
+describe('[R115-2 R2] Zero-side-effect DefaultSerializer V8 header probe, single-read invariants, O(1) sparse/Proxy array hardening, and MessageChannel DTO parity', () => {
+  type SpreadInput = Parameters<typeof formatComparableHighVarianceWarning>[0];
+  type PolicyPairEvalInput = Parameters<typeof formatPolicyPairSummary>[1];
+
+  const cleanP50 = evaluateMultiRunSpread([1.5, 1.55, 1.6], 0.15);
+  const cleanP95 = evaluateMultiRunSpread([2.0, 2.1, 2.2], 0.25);
+  const cleanP99 = evaluateMultiRunSpread([3.0, 3.1, 3.2], 0.35);
+
+  const makeCleanResult = (): Record<string, unknown> => ({
+    comparable: true,
+    issues: [],
+    thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+    spread: { ...cleanP50 },
+    simActiveSpread: { ...cleanP50 },
+    tailSpread: { p95: { ...cleanP95 }, p99: { ...cleanP99 } },
+    simActiveTailSpread: { p95: { ...cleanP95 }, p99: { ...cleanP99 } },
+    p50HighVarianceWarning: false,
+    tailHighVarianceWarning: false,
+  });
+
+  const makeValidRunReport = (): PlaytestRunReport => {
+    const stats10 = { count: 10, min: 1.0, avg: 1.5, p50: 1.5, p95: 2.0, p99: 2.5, max: 3.0 };
+    const dt9 = { count: 9, min: 4.0, avg: 4.0, p50: 4.0, p95: 4.0, p99: 4.0, max: 4.0 };
+    const gameplay: PlaytestRunReport['gameplay'] = {
+      outcome: 'victory',
+      turretId: 'ashrain',
+      simTurretId: 'ashrain',
+      policy: 'tactical',
+      selectedTurretConfirmed: 'ashrain',
+      unlockedCardCount: 16,
+      metaLoadStatus: 'ok',
+      seed: 20261220,
+      requestedSeed: 20261220,
+      startTide: null,
+      requestedStartTide: null,
+      stressTargetCount: null,
+      finalHp: 90,
+      maxHp: 100,
+      finalTide: 1,
+      finalTick: 10,
+      renderedFrames: 10,
+      warmupFrames: 0,
+      measuredFrames: 10,
+      combatFrames: 10,
+      kills: 4,
+      overheatCount: 0,
+      redlineFrames: 2,
+      redlineFrameRatio: 0.2,
+      overheatedFrames: 0,
+      overheatedFrameRatio: 0,
+      throttleTierFrames: [2, 8, 0, 0],
+      throttleDownCount: 0,
+      throttleUpCount: 0,
+      observedThrottleChanges: 0,
+      upgradesPickedCount: 0,
+      upgradesPicked: [],
+      appliedUpgrades: [],
+      preAppliedUpgrades: [],
+      bossEncountered: false,
+      bossDisplayName: null,
+      bossEncounters: [],
+      tideTimeline: [
+        {
+          tide: 1,
+          startTick: 0,
+          endTick: 10,
+          hpStart: 100,
+          hpEnd: 90,
+          hpLost: 10,
+          killsInTide: 4,
+          overheatsInTide: 0,
+          peakConcurrent: 4,
+          combatFrames: 10,
+          redlineFrames: 2,
+          overheatedFrames: 0,
+          throttleTierFrames: [2, 8, 0, 0],
+        },
+      ],
+      peakConcurrentByTide: { '1': 4 },
+      damageOverlapsPeak: 0,
+      consoleErrorCount: 0,
+      seenAshlingKinds: { crawler: 4 },
+      offeredCardIds: {},
+      unrecognizedAshlingKinds: [],
+      unrecognizedOfferedCardIds: [],
+      lastRunAshEarned: 0,
+      deathContext: null,
+    };
+    return {
+      schemaVersion: 1,
+      timestampIso: '2026-12-20T00:00:00.000Z',
+      url: 'http://127.0.0.1:4173/?seed=20261220',
+      mode: 'normal',
+      policy: 'tactical',
+      noHitstop: false,
+      ticksPerFrame: 1,
+      environment: {
+        gitCommit: '01234567',
+        gitDirty: false,
+        gameTreeHash: 'abcdef123456',
+        gameDirty: false,
+        qaHarnessTreeHash: '123456abcdef',
+        qaHarnessDirty: false,
+        phaserMode: 'slim',
+        unlockAllCards: false,
+        startTide: null,
+        screenshotsEnabled: false,
+        pace: 'fast',
+        policy: 'tactical',
+        policyVersion: 'tactical-v2',
+        chromeFlags: ['--headless=new'],
+        chromeVersion: 'HeadlessChrome/158.0.0.0',
+        rendererType: 'webgl2',
+        webglVendor: 'Google Inc.',
+        webglRenderer: 'ANGLE',
+        crossOriginIsolated: true,
+        timerResolutionMs: 0.005,
+        reducedMotion: false,
+        mobileUserAgent: null,
+        nodeVersion: 'v26.0.0',
+        platform: 'win32',
+        viewport: {
+          width: 1280,
+          height: 720,
+          dpr: 1,
+          mobile: false,
+          backingWidth: 1280,
+          backingHeight: 720,
+          textResolution: 1,
+        },
+      },
+      gameplay,
+      difficultyGate: evaluateDifficultyGate(gameplay, 'normal'),
+      performance: {
+        wallDurationMs: 40,
+        combatWallDurationMs: 40,
+        screenshotPauseMs: 0,
+        warmupFrames: 0,
+        measuredFrames: 10,
+        hitstopFrozenFrames: 0,
+        hitstopFrozenFrameRatio: 0,
+        effectiveFps: 250,
+        combatEffectiveFps: 250,
+        rafDtMs: dt9,
+        frameWorkMs: stats10,
+        combatRafDtMs: dt9,
+        combatFrameWorkMs: stats10,
+        simActiveCombatFrameWorkMs: stats10,
+        perfByTide: {
+          '1': {
+            combatFrames: 10,
+            simActiveCombatFrames: 10,
+            peakConcurrent: 4,
+            frameWorkMs: stats10,
+            simActiveFrameWorkMs: stats10,
+          },
+        },
+        longTaskCount: 0,
+        maxLongTaskMs: 0,
+        bootLongTaskCount: 0,
+        bootMaxLongTaskMs: 0,
+        combatLongTaskCount: 0,
+        combatMaxLongTaskMs: 0,
+        combatLongTasks: [],
+        heapSamplesMb: [],
+        heapTimeline: [],
+        heapPeakMb: null,
+        cdpJsHeapUsedMb: 20,
+        cdpJsHeapTotalMb: 32,
+        cdpPostGcStartMb: 18,
+        cdpPostGcStartFrame: 0,
+        cdpPostGcEndMb: 20,
+        cdpPostGcEndFrame: 10,
+        cdpRetainedDeltaMb: 2,
+        cdpHeapTimeline: [
+          { frame: 0, tide: 1, usedMb: 18 },
+          { frame: 10, tide: 1, usedMb: 20 },
+        ],
+        heapSummarySource: 'cdp_timeline',
+        heapSummary: computeHeapSummary([
+          { frame: 0, usedMb: 18 },
+          { frame: 10, usedMb: 20 },
+        ]),
+        cdpHeapSummary: computeHeapSummary([
+          { frame: 0, usedMb: 18 },
+          { frame: 10, usedMb: 20 },
+        ]),
+      },
+      consoleErrors: [],
+      screenshots: [],
+    };
+  };
+
+  it('[R115-2 R2 / P1-1] DefaultSerializer V8 header-byte probe blocks all non-flat, top-level, and throwing reparented iterators and Intl.Segments with 0 exhaustion, 0 getter calls, and 0 false positives', () => {
+    const assertRejectedInSpreadAndTopLevel = (
+      tag: string,
+      makeFresh: () => {
+        readonly inst: object;
+        readonly origProto: object;
+        readonly verifyUntouched: () => void;
+      },
+    ): void => {
+      for (const [protoLabel, targetProto] of [
+        ['Object.prototype', Object.prototype],
+        ['null', null],
+      ] as const) {
+        // 1. Non-flat spread payload { ...cleanP50, extra: {} } and Object.create(reparented)
+        const spreadCase = makeFresh();
+        Object.setPrototypeOf(spreadCase.inst, targetProto);
+        Object.assign(spreadCase.inst, cleanP50, { extra: { nested: true } });
+        expect(
+          formatComparableHighVarianceWarning({
+            ...makeCleanResult(),
+            spread: spreadCase.inst,
+          } as unknown as SpreadInput),
+          `${tag}@${protoLabel} non-flat spread warning`,
+        ).toContain('invalid sample(s): p50(entry=<invalid>, got [object])');
+        expect(
+          formatComparableMultiRunSpreadSummary({
+            ...makeCleanResult(),
+            spread: spreadCase.inst,
+          } as unknown as SpreadInput),
+          `${tag}@${protoLabel} non-flat spread summary`,
+        ).toContain('highVarianceWarning=<invalid>');
+        expect(
+          formatComparableHighVarianceWarning({
+            ...makeCleanResult(),
+            spread: Object.assign(Object.create(spreadCase.inst) as Record<string, unknown>, cleanP50),
+          } as unknown as SpreadInput),
+          `Object.create(${tag}@${protoLabel}) non-flat spread warning`,
+        ).toContain('invalid sample(s): p50(entry=<invalid>, got [object])');
+        Object.setPrototypeOf(spreadCase.inst, spreadCase.origProto);
+        spreadCase.verifyUntouched();
+
+        // 2. Top-level result payload { ...makeCleanResult() }
+        const topCase = makeFresh();
+        Object.setPrototypeOf(topCase.inst, targetProto);
+        Object.assign(topCase.inst, makeCleanResult());
+        expect(
+          formatComparableHighVarianceWarning(topCase.inst as unknown as SpreadInput),
+          `${tag}@${protoLabel} top-level warning`,
+        ).toContain('invalid result');
+        expect(
+          formatComparableMultiRunSpreadSummary(topCase.inst as unknown as SpreadInput),
+          `${tag}@${protoLabel} top-level summary`,
+        ).toContain('<invalid result');
+        Object.setPrototypeOf(topCase.inst, topCase.origProto);
+        topCase.verifyUntouched();
+      }
+    };
+
+    const iterCtor: unknown = Reflect.get(globalThis, 'Iterator');
+    const iterFromFn: unknown =
+      typeof iterCtor === 'function' ? Reflect.get(iterCtor, 'from') : undefined;
+
+    // 1. IteratorHelper (non-flat & top-level): 0 underlyingReturnCalls, 0 mapperCalls, firstNext unexhausted
+    if (typeof iterFromFn === 'function') {
+      assertRejectedInSpreadAndTopLevel('IteratorHelper[nonflat]', () => {
+        let underlyingReturnCalls = 0;
+        let mapperCalls = 0;
+        let idx = 0;
+        const backing = [10, 20];
+        const underlying = {
+          next(): IteratorResult<number> {
+            if (idx < backing.length) {
+              const value = backing[idx]!;
+              idx += 1;
+              return { value, done: false };
+            }
+            return { value: undefined, done: true };
+          },
+          return(): IteratorResult<number> {
+            underlyingReturnCalls += 1;
+            return { value: undefined, done: true };
+          },
+        };
+        const wrapped = Reflect.apply(
+          iterFromFn as (x: unknown) => { map: (fn: (v: number) => number) => Iterator<number> },
+          iterCtor,
+          [underlying],
+        );
+        const helper = wrapped.map((x: number) => {
+          mapperCalls += 1;
+          return x * 2;
+        });
+        const origProto = Object.getPrototypeOf(helper) as object;
+        return {
+          inst: helper,
+          origProto,
+          verifyUntouched: () => {
+            expect(underlyingReturnCalls, 'IteratorHelper underlying.return must not be called').toBe(0);
+            expect(mapperCalls, 'IteratorHelper mapper must not be called').toBe(0);
+            expect(helper.next(), 'IteratorHelper firstNext must remain unexhausted').toEqual({
+              value: 20,
+              done: false,
+            });
+          },
+        };
+      });
+
+      // 2. IteratorHelper[throwing-return + extra:{}]
+      assertRejectedInSpreadAndTopLevel('IteratorHelper[throwing-return]', () => {
+        let underlyingReturnCalls = 0;
+        let idx = 0;
+        const backing = [10, 20];
+        const underlying = {
+          next(): IteratorResult<number> {
+            if (idx < backing.length) {
+              const value = backing[idx]!;
+              idx += 1;
+              return { value, done: false };
+            }
+            return { value: undefined, done: true };
+          },
+          return(): IteratorResult<number> {
+            underlyingReturnCalls += 1;
+            throw new Error('boom-underlying-return');
+          },
+        };
+        const wrapped = Reflect.apply(
+          iterFromFn as (x: unknown) => { map: (fn: (v: number) => number) => Iterator<number> },
+          iterCtor,
+          [underlying],
+        );
+        const helper = wrapped.map((x: number) => x + 1);
+        const origProto = Object.getPrototypeOf(helper) as object;
+        return {
+          inst: helper,
+          origProto,
+          verifyUntouched: () => {
+            expect(underlyingReturnCalls).toBe(0);
+            expect(helper.next()).toEqual({ value: 11, done: false });
+          },
+        };
+      });
+
+      // 7. WrapForValidIterator[nonflat]
+      assertRejectedInSpreadAndTopLevel('WrapForValidIterator[nonflat]', () => {
+        let nextCalls = 0;
+        let returnCalls = 0;
+        const wrapped = Reflect.apply(
+          iterFromFn as (x: unknown) => Iterator<number>,
+          iterCtor,
+          [
+            {
+              next(): IteratorResult<number> {
+                nextCalls += 1;
+                return { value: 77, done: false };
+              },
+              return(): IteratorResult<number> {
+                returnCalls += 1;
+                return { value: undefined, done: true };
+              },
+            },
+          ],
+        );
+        const origProto = Object.getPrototypeOf(wrapped) as object;
+        return {
+          inst: wrapped,
+          origProto,
+          verifyUntouched: () => {
+            expect(nextCalls).toBe(0);
+            expect(returnCalls).toBe(0);
+            expect(wrapped.next()).toEqual({ value: 77, done: false });
+          },
+        };
+      });
+    }
+
+    // 3. ArrayIterator[nonflat]
+    assertRejectedInSpreadAndTopLevel('ArrayIterator[nonflat]', () => {
+      const iter = [101, 202].values();
+      const origProto = Object.getPrototypeOf(iter) as object;
+      return {
+        inst: iter,
+        origProto,
+        verifyUntouched: () => {
+          expect(iter.next()).toEqual({ value: 101, done: false });
+        },
+      };
+    });
+
+    // 4. StringIterator[nonflat]
+    assertRejectedInSpreadAndTopLevel('StringIterator[nonflat]', () => {
+      const iter = 'ab'[Symbol.iterator]();
+      const origProto = Object.getPrototypeOf(iter) as object;
+      return {
+        inst: iter,
+        origProto,
+        verifyUntouched: () => {
+          expect(iter.next()).toEqual({ value: 'a', done: false });
+        },
+      };
+    });
+
+    // 5. RegExpStringIterator[nonflat]
+    assertRejectedInSpreadAndTopLevel('RegExpStringIterator[nonflat]', () => {
+      const iter = 'ab'.matchAll(/a/g);
+      const origProto = Object.getPrototypeOf(iter) as object;
+      return {
+        inst: iter,
+        origProto,
+        verifyUntouched: () => {
+          const first = iter.next();
+          expect(first.done).toBe(false);
+          expect(first.value?.[0]).toBe('a');
+        },
+      };
+    });
+
+    // 6. RegExpStringIterator[throwing-exec + extra:{}]
+    assertRejectedInSpreadAndTopLevel('RegExpStringIterator[throwing-exec]', () => {
+      let execCalls = 0;
+      const re = /a/g;
+      re.exec = () => {
+        execCalls += 1;
+        throw new Error('boom-regexp-exec');
+      };
+      const iter = 'ab'.matchAll(re);
+      const origProto = Object.getPrototypeOf(iter) as object;
+      return {
+        inst: iter,
+        origProto,
+        verifyUntouched: () => {
+          expect(execCalls).toBe(0);
+        },
+      };
+    });
+
+    // 8. Intl.Segments[nonflat] (plus with own throwing getter)
+    assertRejectedInSpreadAndTopLevel('Intl.Segments[nonflat]', () => {
+      const segs = new Intl.Segmenter('en', { granularity: 'grapheme' }).segment('ab');
+      const origProto = Object.getPrototypeOf(segs) as object;
+      return {
+        inst: segs,
+        origProto,
+        verifyUntouched: () => {
+          expect(segs.containing(0)?.segment).toBe('a');
+        },
+      };
+    });
+    {
+      let segGetterCalls = 0;
+      const segsWithGetter = Object.setPrototypeOf(
+        new Intl.Segmenter('en', { granularity: 'grapheme' }).segment('ab'),
+        Object.prototype,
+      ) as Record<string, unknown>;
+      Object.assign(segsWithGetter, cleanP50);
+      Object.defineProperty(segsWithGetter, 'hostileGetter', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          segGetterCalls += 1;
+          throw new Error('boom-seg-getter');
+        },
+      });
+      expect(
+        formatComparableHighVarianceWarning({
+          ...makeCleanResult(),
+          spread: segsWithGetter,
+        } as unknown as SpreadInput),
+      ).toContain('invalid sample(s): p50(entry=<invalid>, got [object])');
+      expect(segGetterCalls).toBe(0);
+    }
+
+    // 9. SegmentIterator[nonflat]
+    assertRejectedInSpreadAndTopLevel('SegmentIterator[nonflat]', () => {
+      const iter = new Intl.Segmenter('en', { granularity: 'grapheme' }).segment('ab')[
+        Symbol.iterator
+      ]();
+      const origProto = Object.getPrototypeOf(iter) as object;
+      return {
+        inst: iter,
+        origProto,
+        verifyUntouched: () => {
+          const first = iter.next();
+          expect(first.done).toBe(false);
+          expect(first.value?.segment).toBe('a');
+        },
+      };
+    });
+
+    // 10. Legitimate plain objects (nested, functions, Symbols, circular refs, side-effect getters) -> 0 false positives, 0 getter calls
+    let sideEffectGetterCalls = 0;
+    const plainWithOwnGetter: Record<string, unknown> = { ...cleanP50 };
+    Object.defineProperty(plainWithOwnGetter, 'sideEffect', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        sideEffectGetterCalls += 1;
+        return 1;
+      },
+    });
+    const nestedGetterChild: Record<string, unknown> = {};
+    Object.defineProperty(nestedGetterChild, 'sideEffectNested', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        sideEffectGetterCalls += 1;
+        return 1;
+      },
+    });
+    const plainCircular: Record<string, unknown> = { ...cleanP50 };
+    plainCircular['self'] = plainCircular;
+
+    const plainGetterAtK0: Record<string, unknown> = {};
+    Object.defineProperty(plainGetterAtK0, 'firstGetter', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        sideEffectGetterCalls += 1;
+        return 1;
+      },
+    });
+    Object.assign(plainGetterAtK0, cleanP50);
+
+    const plainManyPropsWithGetter: Record<string, unknown> = {
+      ...cleanP50,
+      extra: nestedGetterChild,
+    };
+    for (let i = 0; i < 4097; i += 1) {
+      plainManyPropsWithGetter[`k${i}`] = i;
+    }
+
+    const validPlainPayloads: readonly [string, Record<string, unknown>][] = [
+      ['nested', { ...cleanP50, extra: { deep: { ok: true } } }],
+      ['function', { ...cleanP50, fn: () => 42 }],
+      ['symbol', { ...cleanP50, sym: Symbol('legit') }],
+      ['circular', plainCircular],
+      ['own-side-effect-getter', plainWithOwnGetter],
+      ['getter-at-k0', plainGetterAtK0],
+      ['nested-side-effect-getter', { ...cleanP50, extra: nestedGetterChild }],
+      ['sealed', Object.seal({ ...cleanP50 })],
+      ['frozen', Object.freeze({ ...cleanP50 })],
+      ['4097-props-with-nested-getter', plainManyPropsWithGetter],
+    ];
+    for (const [label, payload] of validPlainPayloads) {
+      expect(
+        formatComparableHighVarianceWarning({
+          ...makeCleanResult(),
+          spread: payload,
+        } as unknown as SpreadInput),
+        `legitimate plain object (${label}) must NOT false-positive`,
+      ).toBeNull();
+      expect(
+        formatComparableMultiRunSpreadSummary({
+          ...makeCleanResult(),
+          spread: payload,
+        } as unknown as SpreadInput),
+        `legitimate plain object (${label}) summary`,
+      ).toContain('highVarianceWarning=false');
+    }
+    expect(sideEffectGetterCalls, 'brand probe must trigger 0 user getter calls').toBe(0);
+    expect(
+      typeof Object.getOwnPropertyDescriptor(plainGetterAtK0, 'firstGetter')?.get,
+      'O(1) Symbol short-circuit must restore exact getter descriptor on k0',
+    ).toBe('function');
+
+    // 11. S2D-4A R3 hardening: reparented iterators with own getters (configurable & non-configurable),
+    // 4097 props, frozen, or frozen with Map/Set getters MUST ALL be blocked with 0 getter calls!
+    let hostileIterGetterCalls = 0;
+    const makeReparentedArrayIter = (): Record<string, unknown> =>
+      Object.setPrototypeOf([101, 202].values(), Object.prototype) as Record<string, unknown>;
+
+    const iterConfigGetter = makeReparentedArrayIter();
+    Object.defineProperty(iterConfigGetter, 'g0', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        hostileIterGetterCalls += 1;
+        return 1;
+      },
+    });
+    Object.assign(iterConfigGetter, cleanP50);
+
+    const iterNonConfigGetter = makeReparentedArrayIter();
+    Object.defineProperty(iterNonConfigGetter, 'g0', {
+      enumerable: true,
+      configurable: false,
+      get() {
+        hostileIterGetterCalls += 1;
+        return 1;
+      },
+    });
+    Object.assign(iterNonConfigGetter, cleanP50);
+
+    const iterFrozenNonConfigGetter = makeReparentedArrayIter();
+    Object.defineProperty(iterFrozenNonConfigGetter, 'g0', {
+      enumerable: true,
+      configurable: false,
+      get() {
+        hostileIterGetterCalls += 1;
+        return 1;
+      },
+    });
+    Object.assign(iterFrozenNonConfigGetter, cleanP50);
+    Object.freeze(iterFrozenNonConfigGetter);
+
+    const iterHugeProps = makeReparentedArrayIter();
+    Object.assign(iterHugeProps, cleanP50);
+    for (let i = 0; i < 4097; i += 1) {
+      iterHugeProps[`p${i}`] = i;
+    }
+
+    const iterFrozen = Object.freeze(Object.assign(makeReparentedArrayIter(), cleanP50));
+
+    const mapWithGetterChild: Record<string, unknown> = {};
+    Object.defineProperty(mapWithGetterChild, 'boom', {
+      enumerable: true,
+      configurable: false,
+      get() {
+        hostileIterGetterCalls += 1;
+        return 1;
+      },
+    });
+    const iterFrozenMapGetter = Object.freeze(
+      Object.assign(makeReparentedArrayIter(), cleanP50, {
+        extraMap: new Map([['k', mapWithGetterChild]]),
+      }),
+    );
+
+    for (const [label, hostile] of [
+      ['reparented-iter-config-getter', iterConfigGetter],
+      ['reparented-iter-nonconfig-getter', iterNonConfigGetter],
+      ['reparented-iter-frozen-nonconfig-getter', iterFrozenNonConfigGetter],
+      ['reparented-iter-4097-props', iterHugeProps],
+      ['reparented-iter-frozen', iterFrozen],
+      ['reparented-iter-frozen-map-getter', iterFrozenMapGetter],
+    ] as const) {
+      expect(
+        formatComparableHighVarianceWarning({
+          ...makeCleanResult(),
+          spread: hostile,
+        } as unknown as SpreadInput),
+        `${label} must be blocked`,
+      ).toContain('invalid sample(s): p50(entry=<invalid>, got [object])');
+    }
+    expect(hostileIterGetterCalls, 'hostile reparented iter getters must never be called').toBe(0);
+  });
+
+  it('[R115-2 R2 / P1-2] eliminates double-reads in formatRunSummary (blocking forged difficultyGate: PASS) and single-scans unrecognizedAshlingKinds/unrecognizedOfferedCardIds in validateRunReport', () => {
+    const baseRep = makeValidRunReport();
+
+    // 1. One-step switching report.gameplay getter MUST NOT forge difficultyGate: PASS
+    let gpReads = 0;
+    let modeReads = 0;
+    let gateEvalReads = 0;
+    let gatePassedReads = 0;
+    let gateHp10Reads = 0;
+    let timelineReads = 0;
+
+    const realGameplay: Record<string, unknown> = { ...baseRep.gameplay };
+    Object.defineProperty(realGameplay, 'tideTimeline', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        timelineReads += 1;
+        return baseRep.gameplay.tideTimeline;
+      },
+    });
+    const forgedMissingTimelineGameplay: Record<string, unknown> = {
+      ...baseRep.gameplay,
+      policy: 'tactical',
+      startTide: null,
+      requestedStartTide: null,
+      warmupFrames: 0,
+      finalTide: 10,
+      outcome: 'victory',
+      tideTimeline: [],
+    };
+    const trackedGate: Record<string, unknown> = { alarms: [] };
+    Object.defineProperty(trackedGate, 'evaluated', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        gateEvalReads += 1;
+        return true;
+      },
+    });
+    Object.defineProperty(trackedGate, 'passed', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        gatePassedReads += 1;
+        return true;
+      },
+    });
+    Object.defineProperty(trackedGate, 'hpLostThroughTide10', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        gateHp10Reads += 1;
+        return null;
+      },
+    });
+    const switchingReport: Record<string, unknown> = {
+      ...baseRep,
+      difficultyGate: trackedGate,
+    };
+    Object.defineProperty(switchingReport, 'gameplay', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        gpReads += 1;
+        return gpReads === 1 ? realGameplay : forgedMissingTimelineGameplay;
+      },
+    });
+    Object.defineProperty(switchingReport, 'mode', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        modeReads += 1;
+        return 'normal';
+      },
+    });
+
+    const summary = formatRunSummary('forged-pass', switchingReport as unknown as PlaytestRunReport);
+    expect(gpReads, 'report.gameplay must be read once').toBe(1);
+    expect(modeReads, 'report.mode must be read once').toBe(1);
+    expect(gateEvalReads, 'difficultyGate.evaluated must be read once').toBe(1);
+    expect(gatePassedReads, 'difficultyGate.passed must be read once').toBe(1);
+    expect(gateHp10Reads, 'difficultyGate.hpLostThroughTide10 must be read once').toBe(1);
+    expect(timelineReads, 'gameplay.tideTimeline must be read once').toBe(1);
+    expect(summary).not.toContain('difficultyGate: PASS');
+    expect(summary).toContain('difficultyGate: <invalid>');
+
+    // 2. Switching unrecognizedAshlingKinds[0] & unrecognizedOfferedCardIds[0] in validateRunReport -> single read
+    let ashling0Reads = 0;
+    const switchingAshlings: unknown[] = [];
+    Object.defineProperty(switchingAshlings, 0, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        ashling0Reads += 1;
+        return ashling0Reads === 1 ? 'phantom-ashling' : 'mutated-on-second-read';
+      },
+    });
+    let card0Reads = 0;
+    const switchingCards: unknown[] = [];
+    Object.defineProperty(switchingCards, 0, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        card0Reads += 1;
+        return card0Reads === 1 ? 'phantom-card' : 99999;
+      },
+    });
+
+    const vr = validateRunReport('single-scan', {
+      ...baseRep,
+      gameplay: {
+        ...baseRep.gameplay,
+        unrecognizedAshlingKinds: switchingAshlings as unknown as readonly string[],
+        unrecognizedOfferedCardIds: switchingCards as unknown as readonly string[],
+      },
+    });
+    expect(vr.ok).toBe(false);
+    expect(ashling0Reads, 'unrecognizedAshlingKinds[0] must be read exactly once').toBe(1);
+    expect(card0Reads, 'unrecognizedOfferedCardIds[0] must be read exactly once').toBe(1);
+    const joinedErrs = vr.errors.join(' | ');
+    expect(joinedErrs).toContain('phantom-ashling');
+    expect(joinedErrs).toContain('phantom-card');
+    expect(joinedErrs).not.toContain('mutated-on-second-read');
+  });
+
+  it('[R115-2 R2 / P1-3 & P1-4] fails closed in O(1) deterministically on huge sparse arrays across all 6 CLI entry points and blocks consoleErrors Proxy bypass with 0 Proxy traps', async () => {
+    const baseRep = makeValidRunReport();
+    const cliMod = await import('../../tools/playtest/cli.ts');
+    const printConsoleErrorsFn = (cliMod as unknown as {
+      readonly printConsoleErrors: (label: string, report: PlaytestRunReport) => void;
+    }).printConsoleErrors;
+
+    // 1. Proxy array spoofing length=0 on consoleErrors & entity ID lists MUST fail closed with 0 Proxy traps
+    const proxyTraps: string[] = [];
+    const makeLengthZeroSpyProxy = (backing: unknown[]): unknown[] =>
+      new Proxy(backing, {
+        get(target, prop, receiver) {
+          proxyTraps.push(`get:${String(prop)}`);
+          return prop === 'length' ? 0 : Reflect.get(target, prop, receiver);
+        },
+        getOwnPropertyDescriptor(target, prop) {
+          proxyTraps.push(`gopd:${String(prop)}`);
+          return Reflect.getOwnPropertyDescriptor(target, prop);
+        },
+        ownKeys(target) {
+          proxyTraps.push('ownKeys');
+          return Reflect.ownKeys(target);
+        },
+        getPrototypeOf(target) {
+          proxyTraps.push('getPrototypeOf');
+          return Reflect.getPrototypeOf(target);
+        },
+      });
+
+    const spoofedConsoleErrorsProxy = makeLengthZeroSpyProxy([
+      { source: 'exception', text: 'REAL CRASH' },
+    ]);
+    const vrProxy = validateRunReport('proxy-ce', {
+      ...baseRep,
+      consoleErrors: spoofedConsoleErrorsProxy as unknown as PlaytestRunReport['consoleErrors'],
+    });
+    expect(vrProxy.ok, 'validateRunReport must fail closed on Proxy consoleErrors').toBe(false);
+    expect(proxyTraps, 'validateRunReport must trigger 0 traps on Proxy consoleErrors').toEqual([]);
+
+    const vrEntityProxy = validateRunReport('proxy-entities', {
+      ...baseRep,
+      gameplay: {
+        ...baseRep.gameplay,
+        unrecognizedAshlingKinds: makeLengthZeroSpyProxy(['secret-ashling']) as unknown as readonly string[],
+        unrecognizedOfferedCardIds: makeLengthZeroSpyProxy(['secret-card']) as unknown as readonly string[],
+      },
+    });
+    expect(vrEntityProxy.ok, 'validateRunReport must fail closed on Proxy entity lists').toBe(false);
+    expect(proxyTraps, 'validateRunReport must trigger 0 traps on Proxy entity lists').toEqual([]);
+
+    const errSpyProxy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      printConsoleErrorsFn('proxy-ce', {
+        ...baseRep,
+        consoleErrors: spoofedConsoleErrorsProxy as unknown as PlaytestRunReport['consoleErrors'],
+      });
+    } finally {
+      errSpyProxy.mockRestore();
+    }
+    formatRunSummary('proxy-summary', {
+      ...baseRep,
+      screenshots: makeLengthZeroSpyProxy([{}]) as unknown as PlaytestRunReport['screenshots'],
+      difficultyGate: {
+        evaluated: true,
+        passed: true,
+        hpLostThroughTide10: null,
+        alarms: makeLengthZeroSpyProxy([{}]),
+      } as unknown as PlaytestRunReport['difficultyGate'],
+      gameplay: {
+        ...baseRep.gameplay,
+        tideTimeline: makeLengthZeroSpyProxy([{}]) as unknown as PlaytestRunReport['gameplay']['tideTimeline'],
+        bossEncounters: makeLengthZeroSpyProxy([{}]) as unknown as PlaytestRunReport['gameplay']['bossEncounters'],
+        throttleTierFrames: makeLengthZeroSpyProxy([1, 2, 3, 4]) as unknown as PlaytestRunReport['gameplay']['throttleTierFrames'],
+        unrecognizedAshlingKinds: makeLengthZeroSpyProxy(['x']) as unknown as readonly string[],
+        unrecognizedOfferedCardIds: makeLengthZeroSpyProxy(['y']) as unknown as readonly string[],
+      },
+    });
+    formatPolicyPairSummary(baseRep, {
+      passed: true,
+      tacticalTier0Ratio: 0.5,
+      alarms: makeLengthZeroSpyProxy([{}]),
+    } as unknown as PolicyPairEvalInput);
+    expect(proxyTraps, 'all CLI entry points must trigger 0 traps on Proxy arrays').toEqual([]);
+
+    // 2. Huge sparse arrays (length=1e9 and length=200_000) fail-closed in O(1) deterministically across all 6 CLI entry points
+    // Warm up finalizeCliDeterminismVerification JIT/module path before checking the secondary anti-DoS wall-clock backstop.
+    const warmVerif = buildDeterminismVerificationReport(
+      { turret: 'ashrain', seed: 20261220, mode: 'normal' },
+      baseRep,
+      makeValidRunReport(),
+    );
+    expect(finalizeCliDeterminismVerification(warmVerif).report.verified).toBe(true);
+
+    interface HugeSparseGuardResult<T> {
+      readonly result: T;
+      readonly holeAccesses: number;
+      readonly ownKeyEnumCalls: number;
+      readonly ownIndexPropChecks: number;
+      readonly ownPropCheckCalls: number;
+      readonly elapsedMs: number;
+    }
+
+    const runWithHugeSparseArrayGuards = <T>(
+      trackedTargets: ReadonlySet<object>,
+      fn: () => T,
+    ): HugeSparseGuardResult<T> => {
+      const holeProbeKeys = ['0', '1', '100000', '199999'] as const;
+      const arrProto = Array.prototype as unknown as Record<string, unknown>;
+      const priorHoleDescriptors = new Map<string, PropertyDescriptor | undefined>();
+      const origHasOwnProperty = Object.prototype.hasOwnProperty;
+      const origHasOwn = Object.hasOwn;
+      const origGetOwnPropertyNames = Object.getOwnPropertyNames;
+      const origObjectKeys = Object.keys;
+      const origReflectOwnKeys = Reflect.ownKeys;
+      const origGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+
+      let holeAccesses = 0;
+      let ownKeyEnumCalls = 0;
+      let ownIndexPropChecks = 0;
+      let ownPropCheckCalls = 0;
+
+      try {
+        for (const key of holeProbeKeys) {
+          priorHoleDescriptors.set(key, origGetOwnPropertyDescriptor(arrProto, key));
+          Object.defineProperty(arrProto, key, {
+            configurable: true,
+            enumerable: false,
+            get(this: unknown) {
+              if (typeof this === 'object' && this !== null && trackedTargets.has(this)) {
+                holeAccesses += 1;
+              }
+              return undefined;
+            },
+            set(this: unknown, value: unknown) {
+              if (typeof this === 'object' && this !== null) {
+                Object.defineProperty(this, key, {
+                  value,
+                  writable: true,
+                  enumerable: true,
+                  configurable: true,
+                });
+              }
+            },
+          });
+        }
+
+        Object.prototype.hasOwnProperty = function trackedHasOwnProperty(
+          this: unknown,
+          prop: PropertyKey,
+        ): boolean {
+          if (typeof this === 'object' && this !== null && trackedTargets.has(this)) {
+            ownPropCheckCalls += 1;
+            if (prop !== Symbol.toStringTag) {
+              ownIndexPropChecks += 1;
+            }
+          }
+          return origHasOwnProperty.call(this, prop);
+        };
+        Object.hasOwn = function trackedHasOwn(obj: object, prop: PropertyKey): boolean {
+          if (trackedTargets.has(obj)) {
+            ownPropCheckCalls += 1;
+            if (prop !== Symbol.toStringTag) {
+              ownIndexPropChecks += 1;
+            }
+          }
+          return origHasOwn(obj, prop);
+        };
+        Object.getOwnPropertyNames = function trackedGetOwnPropertyNames(obj: unknown): string[] {
+          if (typeof obj === 'object' && obj !== null && trackedTargets.has(obj)) {
+            ownKeyEnumCalls += 1;
+          }
+          return origGetOwnPropertyNames(obj);
+        };
+        Object.keys = function trackedObjectKeys(obj: NonNullable<unknown>): string[] {
+          if (typeof obj === 'object' && trackedTargets.has(obj)) {
+            ownKeyEnumCalls += 1;
+          }
+          return origObjectKeys(obj);
+        };
+        Reflect.ownKeys = function trackedReflectOwnKeys(obj: object): (string | symbol)[] {
+          if (trackedTargets.has(obj)) {
+            ownKeyEnumCalls += 1;
+          }
+          return origReflectOwnKeys(obj);
+        };
+        Object.getOwnPropertyDescriptor = function trackedGetOwnPropertyDescriptor(
+          obj: unknown,
+          prop: PropertyKey,
+        ): PropertyDescriptor | undefined {
+          if (typeof obj === 'object' && obj !== null && trackedTargets.has(obj)) {
+            ownPropCheckCalls += 1;
+            if (prop !== Symbol.toStringTag) {
+              ownIndexPropChecks += 1;
+            }
+          }
+          return origGetOwnPropertyDescriptor(obj, prop);
+        };
+
+        const startMs = performance.now();
+        const result = fn();
+        const elapsedMs = performance.now() - startMs;
+        return {
+          result,
+          holeAccesses,
+          ownKeyEnumCalls,
+          ownIndexPropChecks,
+          ownPropCheckCalls,
+          elapsedMs,
+        };
+      } finally {
+        Object.getOwnPropertyDescriptor = origGetOwnPropertyDescriptor;
+        Reflect.ownKeys = origReflectOwnKeys;
+        Object.keys = origObjectKeys;
+        Object.getOwnPropertyNames = origGetOwnPropertyNames;
+        Object.hasOwn = origHasOwn;
+        Object.prototype.hasOwnProperty = origHasOwnProperty;
+        for (const [key, prior] of priorHoleDescriptors) {
+          if (prior === undefined) {
+            delete arrProto[key];
+          } else {
+            Object.defineProperty(arrProto, key, prior);
+          }
+        }
+      }
+    };
+
+    const assertHugeSparseO1 = (
+      entryLabel: string,
+      guarded: HugeSparseGuardResult<unknown>,
+      trackedCount: number,
+    ): void => {
+      expect(
+        guarded.holeAccesses,
+        `${entryLabel} must not probe unpopulated sparse holes`,
+      ).toBe(0);
+      expect(
+        guarded.ownKeyEnumCalls,
+        `${entryLabel} must reject oversized sparse array before own-key enumeration`,
+      ).toBe(0);
+      expect(
+        guarded.ownIndexPropChecks,
+        `${entryLabel} must not scan sparse array indices via hasOwnProperty/hasOwn/getOwnPropertyDescriptor`,
+      ).toBe(0);
+      expect(
+        guarded.ownPropCheckCalls,
+        `${entryLabel} total own-prop checks must remain O(1) per tracked sparse array`,
+      ).toBeLessThanOrEqual(trackedCount * 2);
+      expect(
+        guarded.elapsedMs,
+        `${entryLabel} anti-DoS backstop took ${guarded.elapsedMs.toFixed(2)}ms`,
+      ).toBeLessThan(2000);
+    };
+
+    for (const sparseLen of [1_000_000_000, 200_000] as const) {
+      const makeHugeSparse = (): unknown[] => new Array<unknown>(sparseLen);
+
+      // Entry 1: validateRunReport
+      {
+        const sparseCe = makeHugeSparse();
+        const sparseAshlings = makeHugeSparse();
+        const sparseCards = makeHugeSparse();
+        const tracked = new Set<object>([sparseCe, sparseAshlings, sparseCards]);
+        const badRep: PlaytestRunReport = {
+          ...baseRep,
+          consoleErrors: sparseCe as unknown as PlaytestRunReport['consoleErrors'],
+          gameplay: {
+            ...baseRep.gameplay,
+            unrecognizedAshlingKinds: sparseAshlings as unknown as readonly string[],
+            unrecognizedOfferedCardIds: sparseCards as unknown as readonly string[],
+          },
+        };
+        const guarded = runWithHugeSparseArrayGuards(tracked, () =>
+          validateRunReport(`huge-sparse-${sparseLen}`, badRep),
+        );
+        expect(guarded.result.ok).toBe(false);
+        expect(guarded.result.errors.join(' | ')).toContain('exceeds safety limit');
+        assertHugeSparseO1(`validateRunReport sparse(${sparseLen})`, guarded, tracked.size);
+      }
+
+      // Entry 2: printConsoleErrors
+      {
+        const sparseCe = makeHugeSparse();
+        const tracked = new Set<object>([sparseCe]);
+        const badRep: PlaytestRunReport = {
+          ...baseRep,
+          consoleErrors: sparseCe as unknown as PlaytestRunReport['consoleErrors'],
+        };
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+          const guarded = runWithHugeSparseArrayGuards(tracked, () =>
+            printConsoleErrorsFn(`huge-sparse-${sparseLen}`, badRep),
+          );
+          assertHugeSparseO1(`printConsoleErrors sparse(${sparseLen})`, guarded, tracked.size);
+          expect(errSpy).toHaveBeenCalledTimes(1);
+        } finally {
+          errSpy.mockRestore();
+        }
+      }
+
+      // Entry 3 & 4: formatRunSummary (tideTimeline, difficultyGate.alarms, bossEncounters, screenshots, throttleTierFrames) & missing-timeline gate
+      {
+        const sparseShots = makeHugeSparse();
+        const sparseAlarms = makeHugeSparse();
+        const sparseTimeline = makeHugeSparse();
+        const sparseBosses = makeHugeSparse();
+        const sparseTiers = makeHugeSparse();
+        const tracked = new Set<object>([
+          sparseShots,
+          sparseAlarms,
+          sparseTimeline,
+          sparseBosses,
+          sparseTiers,
+        ]);
+        const badRep: PlaytestRunReport = {
+          ...baseRep,
+          screenshots: sparseShots as unknown as PlaytestRunReport['screenshots'],
+          difficultyGate: {
+            evaluated: true,
+            passed: true,
+            hpLostThroughTide10: null,
+            alarms: sparseAlarms,
+          } as unknown as PlaytestRunReport['difficultyGate'],
+          gameplay: {
+            ...baseRep.gameplay,
+            tideTimeline: sparseTimeline as unknown as PlaytestRunReport['gameplay']['tideTimeline'],
+            bossEncounters: sparseBosses as unknown as PlaytestRunReport['gameplay']['bossEncounters'],
+            throttleTierFrames: sparseTiers as unknown as PlaytestRunReport['gameplay']['throttleTierFrames'],
+          },
+        };
+        const guarded = runWithHugeSparseArrayGuards(tracked, () =>
+          formatRunSummary(`huge-sparse-${sparseLen}`, badRep),
+        );
+        assertHugeSparseO1(`formatRunSummary sparse(${sparseLen})`, guarded, tracked.size);
+        expect(guarded.result).toContain('hpByTide: <invalid>');
+        expect(guarded.result).toContain('difficultyGate: <invalid>');
+        expect(guarded.result).toContain('boss=<invalid>');
+        expect(guarded.result).toContain('screenshots (<invalid>): <invalid>');
+      }
+
+      // Entry 5: finalizeCliDeterminismVerification (rawMismatches & appendUncoveredProvenanceIssues)
+      {
+        const verif = buildDeterminismVerificationReport(
+          { turret: 'ashrain', seed: 20261220, mode: 'normal' },
+          baseRep,
+          makeValidRunReport(),
+        );
+        const sparseMismatches = makeHugeSparse();
+        const tracked1 = new Set<object>([sparseMismatches]);
+        const badVerif1 = {
+          ...verif,
+          mismatches: sparseMismatches as unknown as typeof verif.mismatches,
+        };
+        const guarded1 = runWithHugeSparseArrayGuards(tracked1, () =>
+          finalizeCliDeterminismVerification(badVerif1),
+        );
+        expect(guarded1.result.report.verified).toBe(false);
+        assertHugeSparseO1(
+          `finalizeCliDeterminismVerification mismatches sparse(${sparseLen})`,
+          guarded1,
+          tracked1.size,
+        );
+
+        const sparseProvList = makeHugeSparse();
+        const tracked2 = new Set<object>([sparseProvList]);
+        const badVerif2 = {
+          ...verif,
+          run1: { ...baseRep, gameplay: { ...baseRep.gameplay, combatFrames: 0 } },
+          mismatches: [
+            {
+              field: 'run1.provenance',
+              run1: sparseProvList,
+              run2: null,
+            },
+          ],
+        };
+        const guarded2 = runWithHugeSparseArrayGuards(tracked2, () =>
+          finalizeCliDeterminismVerification(badVerif2),
+        );
+        expect(guarded2.result.report.verified).toBe(false);
+        assertHugeSparseO1(
+          `finalizeCliDeterminismVerification provenance list sparse(${sparseLen})`,
+          guarded2,
+          tracked2.size,
+        );
+      }
+
+      // Entry 6: formatPolicyPairSummary alarms
+      {
+        const sparseAlarms = makeHugeSparse();
+        const tracked = new Set<object>([sparseAlarms]);
+        const badEval = {
+          passed: false,
+          tacticalTier0Ratio: 0.25,
+          alarms: sparseAlarms,
+        } as unknown as PolicyPairEvalInput;
+        const guarded = runWithHugeSparseArrayGuards(tracked, () =>
+          formatPolicyPairSummary(baseRep, badEval),
+        );
+        assertHugeSparseO1(`formatPolicyPairSummary sparse(${sparseLen})`, guarded, tracked.size);
+        expect(guarded.result).toContain('alarms=<invalid>');
+      }
+    }
+  });
+
+  it('[R115-2 R2 / P2-5] does not falsely reject plain DTO { port1: realPort1, port2: realPort2 } while blocking non-reparented MessageChannel and reparented MessagePort', () => {
+    const mc = new MessageChannel();
+    mc.port1.close();
+    mc.port2.close();
+
+    // 1. Plain DTO carrying real MessagePort instances MUST NOT be falsely rejected
+    const plainDtoWithRealPorts = {
+      ...cleanP50,
+      port1: mc.port1,
+      port2: mc.port2,
+    };
+    expect(
+      formatComparableHighVarianceWarning({
+        ...makeCleanResult(),
+        spread: plainDtoWithRealPorts,
+      } as unknown as SpreadInput),
+      'plain DTO { port1: mc.port1, port2: mc.port2 } must NOT be falsely rejected',
+    ).toBeNull();
+    expect(
+      formatComparableMultiRunSpreadSummary({
+        ...makeCleanResult(),
+        spread: plainDtoWithRealPorts,
+      } as unknown as SpreadInput),
+    ).toContain('highVarianceWarning=false');
+
+    // 2. Non-reparented MessageChannel instance IS still rejected by Phase 1
+    const nonReparentedMc = Object.assign(mc, cleanP50);
+    expect(
+      formatComparableHighVarianceWarning({
+        ...makeCleanResult(),
+        spread: nonReparentedMc,
+      } as unknown as SpreadInput),
+    ).toContain('invalid sample(s): p50(entry=<invalid>, got [object])');
+
+    // 3. Reparented MessagePort instances (port1 & port2) ARE still rejected by MessagePort brand probe
+    for (const [protoLabel, targetProto] of [
+      ['Object.prototype', Object.prototype],
+      ['null', null],
+    ] as const) {
+      const mc2 = new MessageChannel();
+      mc2.port1.close();
+      mc2.port2.close();
+      for (const [portName, port] of [
+        ['port1', mc2.port1],
+        ['port2', mc2.port2],
+      ] as const) {
+        Object.setPrototypeOf(port, targetProto);
+        Object.assign(port, cleanP50);
+        expect(
+          formatComparableHighVarianceWarning({
+            ...makeCleanResult(),
+            spread: port,
+          } as unknown as SpreadInput),
+          `reparented MessagePort(${portName})@${protoLabel}`,
+        ).toContain('invalid sample(s): p50(entry=<invalid>, got [object])');
+      }
+    }
+  });
+
+  it('[R115-2 R3 / P1-1] finalizeCliDeterminismVerification passes sanitized run1/run2 to compareDeterminism & observed-combat validators (0 Proxy traps and O(1) deterministic guards on huge dense/Proxy arrays)', () => {
+    const baseRep1 = makeValidRunReport();
+    const baseRep2 = makeValidRunReport();
+    const baseVerif = buildDeterminismVerificationReport(
+      { turret: 'ashrain', seed: 20261220, mode: 'normal' },
+      baseRep1,
+      baseRep2,
+    );
+    // Warm up JIT outside timing loop
+    expect(finalizeCliDeterminismVerification(baseVerif).report.verified).toBe(true);
+
+    const proxyTraps: string[] = [];
+    const makeArraySpyProxy = (backing: unknown[], fakeLength?: number): unknown[] =>
+      new Proxy(backing, {
+        get(target, prop, receiver) {
+          proxyTraps.push(`get:${String(prop)}`);
+          if (fakeLength !== undefined && prop === 'length') {
+            return fakeLength;
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+        getOwnPropertyDescriptor(target, prop) {
+          proxyTraps.push(`gopd:${String(prop)}`);
+          return Reflect.getOwnPropertyDescriptor(target, prop);
+        },
+        ownKeys(target) {
+          proxyTraps.push('ownKeys');
+          return Reflect.ownKeys(target);
+        },
+        getPrototypeOf(target) {
+          proxyTraps.push('getPrototypeOf');
+          return Reflect.getPrototypeOf(target);
+        },
+        has(target, prop) {
+          proxyTraps.push(`has:${String(prop)}`);
+          return Reflect.has(target, prop);
+        },
+      });
+
+    let denseElementReads = 0;
+    const denseHuge = new Array<string>(200_000).fill('x');
+    for (const probeIdx of ['0', '100000', '199999'] as const) {
+      Object.defineProperty(denseHuge, probeIdx, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          denseElementReads += 1;
+          return 'x';
+        },
+      });
+    }
+
+    const runWithDenseScanGuards = <T>(
+      target: object,
+      fn: () => T,
+    ): {
+      readonly result: T;
+      readonly ownKeyEnumCalls: number;
+      readonly ownIndexPropChecks: number;
+      readonly ownPropCheckCalls: number;
+      readonly elapsedMs: number;
+    } => {
+      const origHasOwnProperty = Object.prototype.hasOwnProperty;
+      const origHasOwn = Object.hasOwn;
+      const origGetOwnPropertyNames = Object.getOwnPropertyNames;
+      const origObjectKeys = Object.keys;
+      const origReflectOwnKeys = Reflect.ownKeys;
+      const origGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+
+      let ownKeyEnumCalls = 0;
+      let ownIndexPropChecks = 0;
+      let ownPropCheckCalls = 0;
+
+      try {
+        Object.prototype.hasOwnProperty = function trackedHasOwnProperty(
+          this: unknown,
+          prop: PropertyKey,
+        ): boolean {
+          if (this === target) {
+            ownPropCheckCalls += 1;
+            if (prop !== Symbol.toStringTag) {
+              ownIndexPropChecks += 1;
+            }
+          }
+          return origHasOwnProperty.call(this, prop);
+        };
+        Object.hasOwn = function trackedHasOwn(obj: object, prop: PropertyKey): boolean {
+          if (obj === target) {
+            ownPropCheckCalls += 1;
+            if (prop !== Symbol.toStringTag) {
+              ownIndexPropChecks += 1;
+            }
+          }
+          return origHasOwn(obj, prop);
+        };
+        Object.getOwnPropertyNames = function trackedGetOwnPropertyNames(obj: unknown): string[] {
+          if (obj === target) {
+            ownKeyEnumCalls += 1;
+          }
+          return origGetOwnPropertyNames(obj);
+        };
+        Object.keys = function trackedObjectKeys(obj: NonNullable<unknown>): string[] {
+          if (obj === target) {
+            ownKeyEnumCalls += 1;
+          }
+          return origObjectKeys(obj);
+        };
+        Reflect.ownKeys = function trackedReflectOwnKeys(obj: object): (string | symbol)[] {
+          if (obj === target) {
+            ownKeyEnumCalls += 1;
+          }
+          return origReflectOwnKeys(obj);
+        };
+        Object.getOwnPropertyDescriptor = function trackedGetOwnPropertyDescriptor(
+          obj: unknown,
+          prop: PropertyKey,
+        ): PropertyDescriptor | undefined {
+          if (obj === target) {
+            ownPropCheckCalls += 1;
+            if (prop !== Symbol.toStringTag) {
+              ownIndexPropChecks += 1;
+            }
+          }
+          return origGetOwnPropertyDescriptor(obj, prop);
+        };
+
+        const startMs = performance.now();
+        const result = fn();
+        const elapsedMs = performance.now() - startMs;
+        return { result, ownKeyEnumCalls, ownIndexPropChecks, ownPropCheckCalls, elapsedMs };
+      } finally {
+        Object.getOwnPropertyDescriptor = origGetOwnPropertyDescriptor;
+        Reflect.ownKeys = origReflectOwnKeys;
+        Object.keys = origObjectKeys;
+        Object.getOwnPropertyNames = origGetOwnPropertyNames;
+        Object.hasOwn = origHasOwn;
+        Object.prototype.hasOwnProperty = origHasOwnProperty;
+      }
+    };
+
+    const arrayCases: readonly [string, () => unknown][] = [
+      ['proxy-len-0', () => makeArraySpyProxy([{ source: 'exception', text: 'CRASH' }], 0)],
+      ['proxy-len-100k', () => makeArraySpyProxy([], 100_000)],
+      ['proxy-len-1e9', () => makeArraySpyProxy([], 1_000_000_000)],
+      ['dense-200k', () => denseHuge],
+    ];
+
+    for (const [label, makeBadArr] of arrayCases) {
+      // 1. det.run1.consoleErrors
+      {
+        const tampered = {
+          ...baseVerif,
+          verified: true,
+          mismatches: [],
+          run1: {
+            ...makeValidRunReport(),
+            consoleErrors: makeBadArr() as unknown as PlaytestRunReport['consoleErrors'],
+          },
+        };
+        const guarded = runWithDenseScanGuards(denseHuge, () =>
+          finalizeCliDeterminismVerification(tampered),
+        );
+        expect(guarded.result.report.verified, `consoleErrors ${label} must set verified=false`).toBe(
+          false,
+        );
+        expect(
+          guarded.result.run1Validation.ok,
+          `consoleErrors ${label} must fail run1Validation`,
+        ).toBe(false);
+        expect(proxyTraps, `consoleErrors ${label} must trigger 0 Proxy traps`).toEqual([]);
+        if (label === 'dense-200k') {
+          expect(denseElementReads, 'consoleErrors dense-200k must read 0 array elements').toBe(0);
+          expect(
+            guarded.ownKeyEnumCalls,
+            'consoleErrors dense-200k must reject before own-key enumeration',
+          ).toBe(0);
+          expect(
+            guarded.ownIndexPropChecks,
+            'consoleErrors dense-200k must perform 0 index property checks',
+          ).toBe(0);
+          expect(
+            guarded.ownPropCheckCalls,
+            'consoleErrors dense-200k total own-prop checks must remain O(1)',
+          ).toBeLessThanOrEqual(2);
+          expect(guarded.result.run1Validation.errors.join(' | ')).toContain('exceeds safety limit');
+        }
+        expect(
+          guarded.elapsedMs,
+          `consoleErrors ${label} anti-DoS backstop took ${guarded.elapsedMs.toFixed(2)}ms`,
+        ).toBeLessThan(2000);
+      }
+
+      // 2. det.run1.gameplay.unrecognizedAshlingKinds
+      {
+        const r1 = makeValidRunReport();
+        const tampered = {
+          ...baseVerif,
+          verified: true,
+          mismatches: [],
+          run1: {
+            ...r1,
+            gameplay: {
+              ...r1.gameplay,
+              unrecognizedAshlingKinds: makeBadArr() as unknown as readonly string[],
+            },
+          },
+        };
+        const guarded = runWithDenseScanGuards(denseHuge, () =>
+          finalizeCliDeterminismVerification(tampered),
+        );
+        expect(
+          guarded.result.report.verified,
+          `unrecognizedAshlingKinds ${label} must set verified=false`,
+        ).toBe(false);
+        expect(
+          guarded.result.run1Validation.ok,
+          `unrecognizedAshlingKinds ${label} must fail run1Validation`,
+        ).toBe(false);
+        expect(
+          proxyTraps,
+          `unrecognizedAshlingKinds ${label} must trigger 0 Proxy traps`,
+        ).toEqual([]);
+        if (label === 'dense-200k') {
+          expect(
+            denseElementReads,
+            'unrecognizedAshlingKinds dense-200k must read 0 array elements',
+          ).toBe(0);
+          expect(
+            guarded.ownKeyEnumCalls,
+            'unrecognizedAshlingKinds dense-200k must reject before own-key enumeration',
+          ).toBe(0);
+          expect(
+            guarded.ownIndexPropChecks,
+            'unrecognizedAshlingKinds dense-200k must perform 0 index property checks',
+          ).toBe(0);
+          expect(
+            guarded.ownPropCheckCalls,
+            'unrecognizedAshlingKinds dense-200k total own-prop checks must remain O(1)',
+          ).toBeLessThanOrEqual(2);
+          expect(guarded.result.run1Validation.errors.join(' | ')).toContain('exceeds safety limit');
+        }
+        expect(
+          guarded.elapsedMs,
+          `unrecognizedAshlingKinds ${label} anti-DoS backstop took ${guarded.elapsedMs.toFixed(2)}ms`,
+        ).toBeLessThan(2000);
+      }
+
+      // 3. det.run1.gameplay.unrecognizedOfferedCardIds
+      {
+        const r1 = makeValidRunReport();
+        const tampered = {
+          ...baseVerif,
+          verified: true,
+          mismatches: [],
+          run1: {
+            ...r1,
+            gameplay: {
+              ...r1.gameplay,
+              unrecognizedOfferedCardIds: makeBadArr() as unknown as readonly string[],
+            },
+          },
+        };
+        const guarded = runWithDenseScanGuards(denseHuge, () =>
+          finalizeCliDeterminismVerification(tampered),
+        );
+        expect(
+          guarded.result.report.verified,
+          `unrecognizedOfferedCardIds ${label} must set verified=false`,
+        ).toBe(false);
+        expect(
+          guarded.result.run1Validation.ok,
+          `unrecognizedOfferedCardIds ${label} must fail run1Validation`,
+        ).toBe(false);
+        expect(
+          proxyTraps,
+          `unrecognizedOfferedCardIds ${label} must trigger 0 Proxy traps`,
+        ).toEqual([]);
+        if (label === 'dense-200k') {
+          expect(
+            denseElementReads,
+            'unrecognizedOfferedCardIds dense-200k must read 0 array elements',
+          ).toBe(0);
+          expect(
+            guarded.ownKeyEnumCalls,
+            'unrecognizedOfferedCardIds dense-200k must reject before own-key enumeration',
+          ).toBe(0);
+          expect(
+            guarded.ownIndexPropChecks,
+            'unrecognizedOfferedCardIds dense-200k must perform 0 index property checks',
+          ).toBe(0);
+          expect(
+            guarded.ownPropCheckCalls,
+            'unrecognizedOfferedCardIds dense-200k total own-prop checks must remain O(1)',
+          ).toBeLessThanOrEqual(2);
+          expect(guarded.result.run1Validation.errors.join(' | ')).toContain('exceeds safety limit');
+        }
+        expect(
+          guarded.elapsedMs,
+          `unrecognizedOfferedCardIds ${label} anti-DoS backstop took ${guarded.elapsedMs.toFixed(2)}ms`,
+        ).toBeLessThan(2000);
+      }
+    }
+
+    // 4. Hostile live Proxy on run1 / run1.gameplay / run1.performance / run1.environment in finalizeCliDeterminismVerification
+    const objTraps: string[] = [];
+    const makeAllTrapProxy = <T extends object>(target: T): T => {
+      const handler: ProxyHandler<T> = new Proxy<ProxyHandler<T>>(
+        {},
+        {
+          get(_h, trapName) {
+            return (...args: unknown[]) => {
+              objTraps.push(String(trapName));
+              const fn: unknown = Reflect.get(Reflect, trapName);
+              return typeof fn === 'function'
+                ? Reflect.apply(fn as (...a: readonly unknown[]) => unknown, Reflect, args)
+                : undefined;
+            };
+          },
+        },
+      );
+      return new Proxy(target, handler);
+    };
+
+    const proxyRunCases: readonly [string, PlaytestRunReport][] = [
+      ['proxy-run1', makeAllTrapProxy(makeValidRunReport())],
+      [
+        'proxy-run1.gameplay',
+        { ...makeValidRunReport(), gameplay: makeAllTrapProxy(makeValidRunReport().gameplay) },
+      ],
+      [
+        'proxy-run1.performance',
+        {
+          ...makeValidRunReport(),
+          performance: makeAllTrapProxy(makeValidRunReport().performance),
+        },
+      ],
+      [
+        'proxy-run1.environment',
+        {
+          ...makeValidRunReport(),
+          environment: makeAllTrapProxy(makeValidRunReport().environment),
+        },
+      ],
+    ];
+    for (const [label, hostileRun1] of proxyRunCases) {
+      const res = finalizeCliDeterminismVerification(
+        {
+          ...baseVerif,
+          verified: true,
+          mismatches: [],
+          run1: hostileRun1,
+        },
+        undefined,
+        { turret: 'ashrain', seed: 20261220, mode: 'normal' },
+      );
+      expect(res.report.verified, `${label} must set verified=false`).toBe(false);
+      expect(res.run1Validation.ok, `${label} must fail run1Validation`).toBe(false);
+      expect(objTraps, `${label} must trigger 0 Proxy traps across finalizeCliDeterminismVerification`).toEqual([]);
+    }
+  });
+
+  it('[R115-2 R3 / P1-2] validateRunReport single-reads and fails closed on one-shot throwing/switching getters for mode, turretId, selectedTurretConfirmed, and scalar fields', () => {
+    // 1. report.mode throws on read #1, returns 'normal' on read #2+
+    {
+      let modeReads = 0;
+      const rep: Record<string, unknown> = { ...makeValidRunReport() };
+      Object.defineProperty(rep, 'mode', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          modeReads += 1;
+          if (modeReads === 1) {
+            throw new Error('one-shot mode boom');
+          }
+          return 'normal';
+        },
+      });
+      const vr = validateRunReport('one-shot-mode', rep as unknown as PlaytestRunReport);
+      expect(vr.ok, 'one-shot throwing mode getter must fail closed').toBe(false);
+      expect(modeReads, 'report.mode must be read exactly once').toBe(1);
+      expect(vr.errors.join(' | ')).toContain(
+        '[one-shot-mode] Invalid mode: unreadable/throwing property',
+      );
+    }
+
+    // 2. report.mode inside finalizeCliDeterminismVerification -> still 1 read & verified=false
+    {
+      let modeReads = 0;
+      const rep: Record<string, unknown> = { ...makeValidRunReport() };
+      Object.defineProperty(rep, 'mode', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          modeReads += 1;
+          if (modeReads === 1) {
+            throw new Error('one-shot mode boom in det');
+          }
+          return 'normal';
+        },
+      });
+      const verif = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261220, mode: 'normal' },
+        makeValidRunReport(),
+        makeValidRunReport(),
+      );
+      const detRes = finalizeCliDeterminismVerification({
+        ...verif,
+        verified: true,
+        mismatches: [],
+        run1: rep as unknown as PlaytestRunReport,
+      });
+      expect(detRes.report.verified).toBe(false);
+      expect(detRes.run1Validation.ok).toBe(false);
+      expect(modeReads, 'report.mode in finalizeCliDeterminismVerification must be read once').toBe(
+        1,
+      );
+    }
+
+    // 3. gameplay.turretId and gameplay.selectedTurretConfirmed one-shot throwing getters (both normal and stress)
+    const makeStressValidReport = (): PlaytestRunReport => {
+      const base = makeValidRunReport();
+      const stressGameplay: PlaytestRunReport['gameplay'] = {
+        ...base.gameplay,
+        outcome: 'stress_complete',
+        simTurretId: 'autocannon',
+        stressTargetCount: 200,
+        selectedTurretConfirmed: null,
+      };
+      return {
+        ...base,
+        mode: 'stress',
+        gameplay: stressGameplay,
+        difficultyGate: evaluateDifficultyGate(stressGameplay, 'stress'),
+      };
+    };
+    expect(validateRunReport('clean-stress', makeStressValidReport()).ok).toBe(true);
+
+    const scalarThrowingCases: readonly [
+      string,
+      () => PlaytestRunReport,
+      'gameplay' | 'environment',
+      string,
+      unknown,
+    ][] = [
+      ['normal.turretId', makeValidRunReport, 'gameplay', 'turretId', 'ashrain'],
+      [
+        'normal.selectedTurretConfirmed',
+        makeValidRunReport,
+        'gameplay',
+        'selectedTurretConfirmed',
+        'ashrain',
+      ],
+      ['stress.turretId', makeStressValidReport, 'gameplay', 'turretId', 'ashrain'],
+      [
+        'stress.selectedTurretConfirmed',
+        makeStressValidReport,
+        'gameplay',
+        'selectedTurretConfirmed',
+        null,
+      ],
+      ['normal.metaLoadStatus', makeValidRunReport, 'gameplay', 'metaLoadStatus', 'ok'],
+      ['normal.requestedSeed', makeValidRunReport, 'gameplay', 'requestedSeed', 20261220],
+      ['normal.seed', makeValidRunReport, 'gameplay', 'seed', 20261220],
+      ['normal.requestedStartTide', makeValidRunReport, 'gameplay', 'requestedStartTide', null],
+      ['normal.startTide', makeValidRunReport, 'gameplay', 'startTide', null],
+      ['normal.consoleErrorCount', makeValidRunReport, 'gameplay', 'consoleErrorCount', 0],
+      [
+        'normal.crossOriginIsolated',
+        makeValidRunReport,
+        'environment',
+        'crossOriginIsolated',
+        true,
+      ],
+      ['normal.timerResolutionMs', makeValidRunReport, 'environment', 'timerResolutionMs', 0.005],
+    ];
+
+    for (const [label, makeRep, section, key, secondReadVal] of scalarThrowingCases) {
+      let reads = 0;
+      const base = makeRep();
+      const clonedSection: Record<string, unknown> = {
+        ...(base[section] as unknown as Record<string, unknown>),
+      };
+      Object.defineProperty(clonedSection, key, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          reads += 1;
+          if (reads === 1) {
+            throw new Error(`one-shot ${label} boom`);
+          }
+          return secondReadVal;
+        },
+      });
+      const rep: PlaytestRunReport = {
+        ...base,
+        [section]: clonedSection,
+      } as unknown as PlaytestRunReport;
+      const vr = validateRunReport(label, rep);
+      expect(vr.ok, `${label} one-shot throwing getter must fail closed`).toBe(false);
+      expect(reads, `${label} must be read exactly once`).toBe(1);
+    }
+  });
+
+  it('[R115-2 R3 / P1-3] validateRunReport fails closed on live Proxies for report/gameplay/performance/environment with 0 Proxy traps', () => {
+    const traps: string[] = [];
+    const makeZeroTrapProxy = <T extends object>(target: T): T => {
+      const handler: ProxyHandler<T> = new Proxy<ProxyHandler<T>>(
+        {},
+        {
+          get(_h, trapName) {
+            return (...args: unknown[]) => {
+              traps.push(String(trapName));
+              const fn: unknown = Reflect.get(Reflect, trapName);
+              return typeof fn === 'function'
+                ? Reflect.apply(fn as (...a: readonly unknown[]) => unknown, Reflect, args)
+                : undefined;
+            };
+          },
+        },
+      );
+      return new Proxy(target, handler);
+    };
+
+    const base = makeValidRunReport();
+
+    // 1. Top-level live Proxy report
+    const topRes = validateRunReport('live-top-proxy', makeZeroTrapProxy(base));
+    expect(topRes.ok).toBe(false);
+    expect(topRes.errors.join(' | ')).toContain('Invalid report object (got proxy)');
+    expect(traps, 'top-level live Proxy report must trigger 0 traps').toEqual([]);
+
+    // 2. Section live Proxies (gameplay / performance / environment)
+    const sectionCases: readonly ['gameplay' | 'performance' | 'environment', PlaytestRunReport][] =
+      [
+        ['gameplay', { ...base, gameplay: makeZeroTrapProxy(base.gameplay) }],
+        ['performance', { ...base, performance: makeZeroTrapProxy(base.performance) }],
+        ['environment', { ...base, environment: makeZeroTrapProxy(base.environment) }],
+      ];
+    for (const [secName, rep] of sectionCases) {
+      const res = validateRunReport(`live-${secName}-proxy`, rep);
+      expect(res.ok, `live Proxy ${secName} must fail closed`).toBe(false);
+      expect(res.errors.join(' | ')).toContain(secName);
+      expect(traps, `live Proxy ${secName} must trigger 0 traps`).toEqual([]);
+    }
+
+    // 3. Live Proxy consoleErrors[0] entry & live Proxy options
+    const ceEntryRes = validateRunReport('live-ce-entry-proxy', {
+      ...base,
+      consoleErrors: [
+        makeZeroTrapProxy({ source: 'exception', text: 'boom' }),
+      ] as unknown as PlaytestRunReport['consoleErrors'],
+    });
+    expect(ceEntryRes.ok).toBe(false);
+    expect(traps, 'live Proxy consoleErrors[0] must trigger 0 traps').toEqual([]);
+
+    const optRes = validateRunReport(
+      'live-options-proxy',
+      base,
+      makeZeroTrapProxy({ allowTimeout: true }) as unknown as Parameters<
+        typeof validateRunReport
+      >[2],
+    );
+    expect(optRes.ok).toBe(true);
+    expect(traps, 'live Proxy options must trigger 0 traps').toEqual([]);
+
+    // 4. Revoked Proxy top-level parity preserved
+    const { proxy: revokedObj, revoke: revokeObj } = Proxy.revocable({}, {});
+    revokeObj();
+    const revokedRes = validateRunReport(
+      'revoked-top',
+      revokedObj as unknown as PlaytestRunReport,
+    );
+    expect(revokedRes.ok).toBe(false);
+    expect(revokedRes.errors.join(' | ')).toContain('Invalid report object (got object)');
+  });
+
+  it('[R115-2 R3 / P2-4] makeSafeForV8HeaderProbePredicate rejects oversized boxed String and RegExp.source inside frozen objects deterministically before V8 serialization while allowing small ones', () => {
+    const bigPayload = 'a'.repeat(2_000_000);
+    const boxedBigStr = new String(bigPayload);
+    const bigRegex = new RegExp(bigPayload);
+
+    // Shadow valueOf / source to ensure cached intrinsics are used rather than own properties
+    let shadowedValueOfCalls = 0;
+    const shadowedBoxedStr = new String(bigPayload);
+    Object.defineProperty(shadowedBoxedStr, 'valueOf', {
+      value: () => {
+        shadowedValueOfCalls += 1;
+        return '';
+      },
+      enumerable: false,
+      configurable: true,
+    });
+    let shadowedSourceCalls = 0;
+    const shadowedBigRegex = new RegExp(bigPayload);
+    Object.defineProperty(shadowedBigRegex, 'source', {
+      get: () => {
+        shadowedSourceCalls += 1;
+        return '';
+      },
+      enumerable: false,
+      configurable: true,
+    });
+
+    const frozenSmall = Object.freeze({
+      ...cleanP50,
+      s: new String('ok'),
+      r: /ok/i,
+    });
+
+    const oversizedCases: readonly [string, Record<string, unknown>][] = [
+      ['frozen-boxed-string-2MB', Object.freeze({ ...cleanP50, s: boxedBigStr })],
+      ['frozen-regexp-2MB', Object.freeze({ ...cleanP50, r: bigRegex })],
+      ['frozen-shadowed-boxed-string-2MB', Object.freeze({ ...cleanP50, s: shadowedBoxedStr })],
+      ['frozen-shadowed-regexp-2MB', Object.freeze({ ...cleanP50, r: shadowedBigRegex })],
+    ];
+
+    // Deterministic serialization guard: verify the live V8 DefaultSerializer.writeValue path is
+    // invoked for small frozen objects (positive control) and strictly bypassed (0 calls) for every
+    // oversized frozen boxed String / RegExp payload.
+    interface V8SerializerPrototypeLike {
+      writeValue: (value: unknown) => boolean;
+    }
+    const getBuiltinModule: unknown =
+      typeof process === 'object' && process !== null
+        ? Reflect.get(process, 'getBuiltinModule')
+        : undefined;
+    expect(
+      typeof getBuiltinModule,
+      'Node runtime must expose process.getBuiltinModule for deterministic V8 serializer spy',
+    ).toBe('function');
+    const v8Mod: unknown = (getBuiltinModule as (id: string) => unknown).call(process, 'node:v8');
+    expect(v8Mod !== null && typeof v8Mod === 'object').toBe(true);
+    const serializerCtor: unknown = Reflect.get(v8Mod as object, 'Serializer');
+    expect(typeof serializerCtor).toBe('function');
+    const serializerProto: unknown = Reflect.get(serializerCtor as object, 'prototype');
+    expect(serializerProto !== null && typeof serializerProto === 'object').toBe(true);
+
+    const writeValueSpy = vi.spyOn(
+      serializerProto as V8SerializerPrototypeLike,
+      'writeValue',
+    );
+    try {
+      // Warm up JIT & confirm small boxed String / small RegExp are NOT falsely rejected
+      expect(
+        formatComparableHighVarianceWarning({
+          ...makeCleanResult(),
+          spread: frozenSmall,
+        } as unknown as SpreadInput),
+        'small boxed String and RegExp inside frozen object must not false-positive',
+      ).toBeNull();
+      const smallSerializeCalls = writeValueSpy.mock.calls.filter(
+        ([arg]) => arg === frozenSmall,
+      ).length;
+      expect(
+        smallSerializeCalls,
+        'small frozen object must reach V8 DefaultSerializer.writeValue (proving spy intercepts live probe)',
+      ).toBeGreaterThanOrEqual(1);
+
+      for (const [label, payload] of oversizedCases) {
+        writeValueSpy.mockClear();
+        const t0 = performance.now();
+        const warn = formatComparableHighVarianceWarning({
+          ...makeCleanResult(),
+          spread: payload,
+        } as unknown as SpreadInput);
+        const elapsedMs = performance.now() - t0;
+        expect(warn, `${label} warning must fail closed`).toContain(
+          'invalid sample(s): p50(entry=<invalid>, got [object])',
+        );
+        expect(
+          writeValueSpy.mock.calls.filter(([arg]) => arg === payload).length,
+          `${label} warning must reject before V8 DefaultSerializer.writeValue is invoked`,
+        ).toBe(0);
+        expect(
+          elapsedMs,
+          `${label} anti-DoS backstop took ${elapsedMs.toFixed(2)}ms`,
+        ).toBeLessThan(2000);
+
+        writeValueSpy.mockClear();
+        const summary = formatComparableMultiRunSpreadSummary({
+          ...makeCleanResult(),
+          spread: payload,
+        } as unknown as SpreadInput);
+        expect(summary, `${label} summary must fail closed`).toContain(
+          'highVarianceWarning=<invalid>',
+        );
+        expect(
+          writeValueSpy.mock.calls.filter(([arg]) => arg === payload).length,
+          `${label} summary must reject before V8 DefaultSerializer.writeValue is invoked`,
+        ).toBe(0);
+      }
+    } finally {
+      writeValueSpy.mockRestore();
+    }
+    expect(shadowedValueOfCalls, 'shadowed boxed String.valueOf must never be invoked').toBe(0);
+    expect(shadowedSourceCalls, 'shadowed RegExp.source must never be invoked').toBe(0);
   });
 });

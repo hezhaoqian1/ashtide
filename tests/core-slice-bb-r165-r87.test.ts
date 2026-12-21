@@ -1198,9 +1198,10 @@ describe('Core Slice BB — @tide-sys R87-1 [P1]: #48 + #02 shared killHeatRefun
       expect(applyUpgradeCard(state, 'tide-storm-pylon-surge', FULL_POOL)).toBe(true);
       expect(applyUpgradeCard(state, 'chassis-cryo-inversion-core', FULL_POOL)).toBe(true);
       const cryoFloor = state.turret.spec.maxHeat * CRYO_26_EFF.lowRedlineMaxRatio;
-      // Start just above cryoFloor + vent02 so #02 vents 5.8 leaving heat barely above cryoFloor,
-      // and #48's remaining 3.4 would cross <= cryoFloor -> #48 must block AND preserve the 3.4 budget!
-      state.turret.heat = cryoFloor + vent02 + 1.0;
+      // [R93-4] Start just above cryoFloor + vent02 so #02 vents 5.8 leaving heat at cryoFloor + 1.0,
+      // and #48 smoothly clamps to > cryoFloor (deducting ONLY actual vented ~1.0, preserving remaining budget)!
+      const startHeat = cryoFloor + vent02 + 1.0;
+      state.turret.heat = startHeat;
       state.cardMods.killHeatRefundBudget = maxPerSec02;
       const spitter = injectAsher(state, {
         kind: 'ember-spitter',
@@ -1212,8 +1213,29 @@ describe('Core Slice BB — @tide-sys R87-1 [P1]: #48 + #02 shared killHeatRefun
       });
       injectAsher(state, { x: TURRET_X + 80, y: 480, hp: 50_000, maxHp: 50_000 });
       stepSim(state, { aimX: spitter.x, aimY: spitter.y, holdFire: true, throttleTier: 1 });
-      expect(state.turret.heat).toBeCloseTo(cryoFloor + 1.0, 3);
-      expect(state.cardMods.killHeatRefundBudget).toBeCloseTo(maxPerSec02 - vent02, 3);
+      expect(state.turret.heat).toBeGreaterThan(cryoFloor);
+      expect(state.turret.heat).toBeLessThan(cryoFloor + 0.01);
+      const totalVented = startHeat - state.turret.heat;
+      expect(totalVented).toBeGreaterThan(vent02 + 0.9);
+      expect(totalVented).toBeLessThan(maxPerSec02);
+      expect(state.cardMods.killHeatRefundBudget).toBeCloseTo(maxPerSec02 - totalVented, 3);
+
+      // Inside Cryo Redline (<= cryoFloor): both #02 and #48 vent 0 and preserve 100% of budget!
+      state.turret.heat = cryoFloor - 5;
+      state.turret.fireCooldown = 0;
+      state.expansionMods!.stormPylonCooldownTicks = 0;
+      state.cardMods.killHeatRefundBudget = maxPerSec02;
+      const spitter2 = injectAsher(state, {
+        kind: 'ember-spitter',
+        archetype: 'spitter',
+        x: TURRET_X,
+        y: 620,
+        hp: 30,
+        maxHp: 30,
+      });
+      stepSim(state, { aimX: spitter2.x, aimY: spitter2.y, holdFire: true, throttleTier: 1 });
+      expect(state.turret.heat).toBeCloseTo(cryoFloor - 5, 4);
+      expect(state.cardMods.killHeatRefundBudget).toBeCloseTo(maxPerSec02, 4);
     }
 
     // 4. Corrupted NaN killHeatRefundBudget fails closed (0 extra #48 heat vent, finite heat)

@@ -989,39 +989,35 @@ export class KnockbackAfterimagePool {
       return false;
     }
 
-    let slotIndex = 0;
-    let reusingInactive = false;
-    if (this.count < MAX_KNOCKBACK_AFTERIMAGES) {
-      for (let i = 0; i < MAX_KNOCKBACK_AFTERIMAGES; i += 1) {
-        if (!this.slots[i]!.active) {
-          slotIndex = i;
-          reusingInactive = true;
-          break;
-        }
+    let slotIndex = -1;
+    let bestProgress = -1;
+    let bestIsBoss = true;
+    let bestSeq = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < MAX_KNOCKBACK_AFTERIMAGES; i += 1) {
+      const candidate = this.slots[i]!;
+      if (!candidate.active || isPoisonedOrExpiredSlot(candidate.elapsedMs, candidate.lifeMs)) {
+        slotIndex = i;
+        break;
       }
-    } else {
-      // Evict the most-finished slot; break ties by preferring non-Boss over Boss, then oldest insertion seq.
-      let bestProgress = -1;
-      let bestIsBoss = true;
-      let bestSeq = Number.POSITIVE_INFINITY;
-      for (let i = 0; i < MAX_KNOCKBACK_AFTERIMAGES; i += 1) {
-        const candidate = this.slots[i]!;
-        const progress = candidate.lifeMs > 0 ? candidate.elapsedMs / candidate.lifeMs : 1;
-        if (
-          progress > bestProgress + 1e-6 ||
-          (Math.abs(progress - bestProgress) <= 1e-6 &&
-            ((!candidate.isBoss && bestIsBoss) ||
-              (candidate.isBoss === bestIsBoss && candidate.seq < bestSeq)))
-        ) {
-          slotIndex = i;
-          bestProgress = progress;
-          bestIsBoss = candidate.isBoss;
-          bestSeq = candidate.seq;
-        }
+      const progress = candidate.elapsedMs / candidate.lifeMs;
+      if (
+        progress > bestProgress + 1e-6 ||
+        (Math.abs(progress - bestProgress) <= 1e-6 &&
+          ((!candidate.isBoss && bestIsBoss) ||
+            (candidate.isBoss === bestIsBoss && candidate.seq < bestSeq)))
+      ) {
+        slotIndex = i;
+        bestProgress = progress;
+        bestIsBoss = candidate.isBoss;
+        bestSeq = candidate.seq;
       }
+    }
+    if (slotIndex === -1) {
+      slotIndex = 0;
     }
 
     const slot = this.slots[slotIndex]!;
+    const reusingInactive = !slot.active;
     const isCrit = params.isCrit === true;
     const isRedline = params.isRedline === true;
     const bright = this.acquireBrightState(params.tick, params.bright);
@@ -1081,7 +1077,7 @@ export class KnockbackAfterimagePool {
     slot.elapsedMs = 0;
     slot.lifeMs = lifeMs;
 
-    if (reusingInactive) {
+    if (reusingInactive && this.count < MAX_KNOCKBACK_AFTERIMAGES) {
       this.count += 1;
     }
     return true;
@@ -1239,10 +1235,10 @@ export class KnockbackAfterimagePool {
     let hasBrightSlot = false;
     for (let i = 0; i < MAX_KNOCKBACK_AFTERIMAGES; i += 1) {
       const slot = this.slots[i]!;
-      if (!slot.active) {
+      if (!slot.active || isPoisonedOrExpiredSlot(slot.elapsedMs, slot.lifeMs)) {
         continue;
       }
-      const progress = clamp01(slot.lifeMs > 0 ? slot.elapsedMs / slot.lifeMs : 1);
+      const progress = clamp01(slot.elapsedMs / slot.lifeMs);
       if (1 - progress <= 0) {
         continue;
       }
@@ -1259,7 +1255,7 @@ export class KnockbackAfterimagePool {
     if (hasBrightSlot) {
       for (let i = 0; i < MAX_KNOCKBACK_AFTERIMAGES; i += 1) {
         const slot = this.slots[i]!;
-        if (!slot.active || !slot.bright) {
+        if (!slot.active || !slot.bright || isPoisonedOrExpiredSlot(slot.elapsedMs, slot.lifeMs)) {
           continue;
         }
         const progress = clamp01(slot.lifeMs > 0 ? slot.elapsedMs / slot.lifeMs : 1);
@@ -1397,7 +1393,7 @@ export class KnockbackAfterimagePool {
     // Pool-level Pass-2: ALL bright foregrounds + !bright unbacked single-layer throttled silhouettes.
     for (let i = 0; i < MAX_KNOCKBACK_AFTERIMAGES; i += 1) {
       const slot = this.slots[i]!;
-      if (!slot.active) {
+      if (!slot.active || isPoisonedOrExpiredSlot(slot.elapsedMs, slot.lifeMs)) {
         continue;
       }
 
@@ -1614,7 +1610,7 @@ export class KnockbackAfterimagePool {
     const snapshots: KnockbackAfterimageSnapshot[] = [];
     for (let i = 0; i < MAX_KNOCKBACK_AFTERIMAGES; i += 1) {
       const slot = this.slots[i]!;
-      if (!slot.active) {
+      if (!slot.active || isPoisonedOrExpiredSlot(slot.elapsedMs, slot.lifeMs)) {
         continue;
       }
       snapshots.push({
@@ -1837,12 +1833,19 @@ export class HitRecoilController {
     if (existingIdx !== -1) {
       const prevDur = this.durationMss[existingIdx]!;
       const prevElapsed = this.elapsedMss[existingIdx]!;
-      const prevT = clamp01(prevDur > 0 ? prevElapsed / prevDur : 1);
-      const prevInv = 1 - prevT;
-      const prevEnv = prevInv * prevInv;
-      const remainingMag = this.peakPxs[existingIdx]! * prevEnv;
-      const remainingSquash = this.peakSquashes[existingIdx]! * prevEnv;
-      const remainingMs = Math.max(0, prevDur - prevElapsed);
+      let remainingMag = 0;
+      let remainingSquash = 0;
+      let remainingMs = 0;
+      if (!isPoisonedOrExpiredSlot(prevElapsed, prevDur)) {
+        const prevT = clamp01(prevElapsed / prevDur);
+        const prevInv = 1 - prevT;
+        const prevEnv = prevInv * prevInv;
+        const rawMag = this.peakPxs[existingIdx]! * prevEnv;
+        const rawSquash = this.peakSquashes[existingIdx]! * prevEnv;
+        remainingMag = Number.isFinite(rawMag) && rawMag > 0 ? rawMag : 0;
+        remainingSquash = Number.isFinite(rawSquash) && rawSquash > 0 ? rawSquash : 0;
+        remainingMs = Math.max(0, prevDur - prevElapsed);
+      }
 
       this.dirXs[existingIdx] = dirX;
       this.dirYs[existingIdx] = dirY;
@@ -1857,8 +1860,13 @@ export class HitRecoilController {
       let evictIdx = 0;
       let evictProgress = -1;
       for (let i = 0; i < this.count; i += 1) {
+        const elapsed = this.elapsedMss[i]!;
         const dur = this.durationMss[i]!;
-        const progress = dur > 0 ? this.elapsedMss[i]! / dur : 1;
+        if (isPoisonedOrExpiredSlot(elapsed, dur)) {
+          evictIdx = i;
+          break;
+        }
+        const progress = elapsed / dur;
         if (progress > evictProgress) {
           evictProgress = progress;
           evictIdx = i;
@@ -1934,8 +1942,18 @@ export class HitRecoilController {
       return out;
     }
 
+    const elapsed = this.elapsedMss[idx]!;
     const dur = this.durationMss[idx]!;
-    const t = clamp01(dur > 0 ? this.elapsedMss[idx]! / dur : 1);
+    if (isPoisonedOrExpiredSlot(elapsed, dur)) {
+      out.active = false;
+      out.offsetX = 0;
+      out.offsetY = 0;
+      out.squashX = 1;
+      out.squashY = 1;
+      return out;
+    }
+
+    const t = clamp01(elapsed / dur);
     const inv = 1 - t;
     const env = inv * inv;
     const mag = this.peakPxs[idx]! * env;

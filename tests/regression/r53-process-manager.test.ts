@@ -5933,22 +5933,36 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
 
     const observedDelays: Array<number | undefined> = [];
-    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
-      handler: Parameters<typeof setTimeout>[0],
-      timeout?: number,
-      ...args: unknown[]
-    ) => {
-      observedDelays.push(timeout);
-      return realSetTimeout(handler, timeout, ...(args as []));
-    }) as typeof setTimeout);
-    const abortTimeoutSpy = vi.spyOn(AbortSignal, 'timeout');
-    vi.stubGlobal('WebSocket', MockTimeoutWebSocket);
+    // [R117-3] Mirror [R79-6] call-stack isolation so concurrent Node/Vitest or benign
+    // globalThis.setTimeout(() => {}, 0) / setTimeout(() => {}) calls never pollute
+    // CdpClient.connect / CdpClient.send / waitForPageTarget sleep delay assertions.
+    const playtestTimeoutStackPattern =
+      /\bat\s+(?:(?:async\s+)?(?:CdpClient\.(?:connect|send)|sleep)\s+\([^\r\n]*[/\\]tools[/\\]playtest[/\\]cdp\.ts|(?:async\s+)?sleep\s+\([^\r\n]*[/\\]tools[/\\]playtest[/\\]process-manager\.ts)(?:\?[^\r\n:]*)?(?::|\)|\s|$)/i;
+    let observedUnrelatedTimeouts = 0;
+    let setTimeoutSpy: ReturnType<typeof vi.spyOn> | null = null;
+    let abortTimeoutSpy: ReturnType<typeof vi.spyOn> | null = null;
 
     const client = new CdpClient();
     let devtoolsServer: ManagedHttpServer | null = null;
     const activeTimers: ReturnType<typeof setTimeout>[] = [];
 
     try {
+      setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        handler: Parameters<typeof setTimeout>[0],
+        timeout?: number,
+        ...args: unknown[]
+      ) => {
+        const callStack = new Error().stack ?? '';
+        if (playtestTimeoutStackPattern.test(callStack)) {
+          observedDelays.push(timeout);
+        } else {
+          observedUnrelatedTimeouts += 1;
+        }
+        return realSetTimeout(handler, timeout, ...(args as []));
+      }) as typeof setTimeout);
+      abortTimeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+      vi.stubGlobal('WebSocket', MockTimeoutWebSocket);
+
       // 1. CdpClient.connect() with Infinity / >32-bit / NaN / <=0 must clamp delay to [1, 2_147_483_647]
       const connectCases: ReadonlyArray<readonly [number, number]> = [
         [Number.POSITIVE_INFINITY, 10_000],
@@ -5959,13 +5973,19 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       ];
       for (const [badTimeout, expectedDelay] of connectCases) {
         observedDelays.length = 0;
+        observedUnrelatedTimeouts = 0;
         const connectPromise = client.connect(
           'ws://127.0.0.1:9222/devtools/page/timeout-test',
           badTimeout,
         );
+        // [R117-3] Schedule concurrent benign timers with delay=0 and delay=undefined to ensure
+        // unrelated globalThis.setTimeout calls never pollute CdpClient.connect delay checks.
+        activeTimers.push(globalThis.setTimeout(() => {}, 0));
+        activeTimers.push(globalThis.setTimeout(() => {}));
         const ws = createdSockets[createdSockets.length - 1]!;
         activeTimers.push(realSetTimeout(() => ws.emitOpen(), 25));
         await connectPromise;
+        expect(observedUnrelatedTimeouts).toBeGreaterThanOrEqual(2);
         expect(observedDelays).toHaveLength(1);
         const delay = observedDelays[0]!;
         expect(Number.isInteger(delay)).toBe(true);
@@ -5990,11 +6010,16 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       ];
       for (const [badTimeout, expectedDelay] of sendCases) {
         observedDelays.length = 0;
+        observedUnrelatedTimeouts = 0;
         const sendPromise = client.send<{ readonly echoed: number }>(
           'Runtime.evaluate',
           { expression: '42' },
           badTimeout,
         );
+        // [R117-3] Schedule concurrent benign timers with delay=0 and delay=undefined to ensure
+        // unrelated globalThis.setTimeout calls never pollute CdpClient.send delay checks.
+        activeTimers.push(globalThis.setTimeout(() => {}, 0));
+        activeTimers.push(globalThis.setTimeout(() => {}));
         const cmd = JSON.parse(sendWs.sentPayloads[sendWs.sentPayloads.length - 1]!) as {
           readonly id: number;
         };
@@ -6005,6 +6030,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           }, 25),
         );
         await expect(sendPromise).resolves.toEqual({ echoed: cmd.id });
+        expect(observedUnrelatedTimeouts).toBeGreaterThanOrEqual(2);
         expect(observedDelays).toHaveLength(1);
         const delay = observedDelays[0]!;
         expect(Number.isInteger(delay)).toBe(true);
@@ -6047,12 +6073,19 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         alwaysEmpty = false;
         onDevToolsRequest = null;
         observedDelays.length = 0;
+        observedUnrelatedTimeouts = 0;
         abortTimeoutSpy.mockClear();
 
-        const target = await waitForPageTarget(debugPort, badTimeout);
+        const targetPromise = waitForPageTarget(debugPort, badTimeout);
+        // [R117-3] Schedule concurrent benign timers with delay=0 and delay=undefined to ensure
+        // unrelated globalThis.setTimeout calls never pollute waitForPageTarget sleep checks.
+        activeTimers.push(globalThis.setTimeout(() => {}, 0));
+        activeTimers.push(globalThis.setTimeout(() => {}));
+        const target = await targetPromise;
         expect(target.type).toBe('page');
         expect(target.webSocketDebuggerUrl).toBe('ws://127.0.0.1:9222/devtools/page/page-1');
         expect(requestCount).toBeGreaterThanOrEqual(2);
+        expect(observedUnrelatedTimeouts).toBeGreaterThanOrEqual(2);
         expect(abortTimeoutSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
         for (const callArgs of abortTimeoutSpy.mock.calls) {
           const timeoutArg = callArgs[0];
@@ -6084,6 +6117,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         requestCount = 0;
         alwaysEmpty = true;
         observedDelays.length = 0;
+        observedUnrelatedTimeouts = 0;
         abortTimeoutSpy.mockClear();
         onDevToolsRequest = (reqIndex) => {
           if (reqIndex === 1) {
@@ -6092,16 +6126,28 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             fakeNow = baseNow + expectedBudgetMs + 1;
           }
         };
-        const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
-        const safetyController = new AbortController();
-        const safetyTimer = realSetTimeout(() => {
-          safetyController.abort(new Error(`waitForPageTarget deadline not bounded for ${badTimeout}`));
-        }, 2_000);
+        let dateNowSpy: ReturnType<typeof vi.spyOn> | null = null;
+        let safetyTimer: ReturnType<typeof setTimeout> | null = null;
         try {
-          await expect(
-            waitForPageTarget(debugPort, badTimeout, { signal: safetyController.signal }),
-          ).rejects.toThrow(/Timed out waiting for Chrome DevTools page target/);
+          dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+          const safetyController = new AbortController();
+          safetyTimer = realSetTimeout(() => {
+            safetyController.abort(
+              new Error(`waitForPageTarget deadline not bounded for ${badTimeout}`),
+            );
+          }, 2_000);
+          const waitPromise = waitForPageTarget(debugPort, badTimeout, {
+            signal: safetyController.signal,
+          });
+          // [R117-3] Schedule concurrent benign timers with delay=0 and delay=undefined to ensure
+          // unrelated globalThis.setTimeout calls never pollute waitForPageTarget deadline checks.
+          activeTimers.push(globalThis.setTimeout(() => {}, 0));
+          activeTimers.push(globalThis.setTimeout(() => {}));
+          await expect(waitPromise).rejects.toThrow(
+            /Timed out waiting for Chrome DevTools page target/,
+          );
           expect(requestCount).toBe(2);
+          expect(observedUnrelatedTimeouts).toBeGreaterThanOrEqual(2);
           expect(observedDelays).toContain(1);
           for (const delay of observedDelays) {
             expect(typeof delay).toBe('number');
@@ -6117,9 +6163,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             expect(timeoutArg).toBeLessThanOrEqual(2_147_483_647);
           }
         } finally {
-          dateNowSpy.mockRestore();
+          if (safetyTimer !== null) {
+            clearTimeout(safetyTimer);
+          }
           onDevToolsRequest = null;
-          clearTimeout(safetyTimer);
+          dateNowSpy?.mockRestore();
         }
       }
     } finally {
@@ -6127,8 +6175,8 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         clearTimeout(timer);
       }
       client.close();
-      abortTimeoutSpy.mockRestore();
-      setTimeoutSpy.mockRestore();
+      abortTimeoutSpy?.mockRestore();
+      setTimeoutSpy?.mockRestore();
       vi.unstubAllGlobals();
       await devtoolsServer?.close();
     }
@@ -6348,6 +6396,288 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       }
     }
   }, 20_000);
+
+  it('[R117-4] launchHeadlessChrome().stop() skips killProcessTree when child already exited while still cleaning profileDir and killing live children', async () => {
+    const chromeTmpRoot = mkdtempSync(join(tmpdir(), 'ashtide-r117-4-chrome-stop-'));
+    const fakeChromePath = join(chromeTmpRoot, 'nonexistent-chrome-binary.exe');
+
+    try {
+      // 1. Normal exit before stop(): child emits 'exit' (exited === true), then stop() must NOT
+      //    invoke killProcessTree / taskkill on the already-exited PID, while still cleaning
+      //    profileDir (userDataDir) and staying idempotent across repeated stop() calls.
+      let exitedHandle: HeadlessChromeHandle | null = null;
+      let exitedChromePid: number | null = null;
+      let exitedKillSpy: ReturnType<typeof vi.spyOn> | null = null;
+
+      try {
+        const gracefulExitChromeScript = [
+          "const http = require('node:http');",
+          'const server = http.createServer((_req, res) => {',
+          "  res.writeHead(200, { Connection: 'close' });",
+          "  res.end('ok');",
+          "  res.on('finish', () => {",
+          '    const forceTimer = setTimeout(() => process.exit(0), 1000);',
+          '    forceTimer.unref();',
+          '    server.close(() => process.exit(0));',
+          '  });',
+          '});',
+          "server.listen(0, '127.0.0.1', () => {",
+          '  const addr = server.address();',
+          "  process.stderr.write(`DevTools listening on ws://127.0.0.1:${addr.port}/devtools/browser/r117-4-exited\\n`);",
+          '});',
+          'setTimeout(() => {}, 30000);',
+        ].join('\n');
+
+        exitedHandle = await launchHeadlessChrome({
+          chromePath: fakeChromePath,
+          tmpRoot: chromeTmpRoot,
+          debugPort: 0,
+          signal: AbortSignal.timeout(8_500),
+          spawnProcess: (_command, _args, spawnOptions) => {
+            const child = nodeChildProcess.spawn(
+              process.execPath,
+              ['-e', gracefulExitChromeScript],
+              spawnOptions,
+            );
+            if (typeof child.pid === 'number') {
+              exitedChromePid = child.pid;
+            }
+            return child;
+          },
+        });
+
+        exitedChromePid = exitedHandle.pid;
+        const exitedProfileDir = exitedHandle.profileDir;
+        const exitedDebugPort = exitedHandle.debugPort;
+        expect(exitedHandle.isAlive()).toBe(true);
+        expect(existsSync(exitedProfileDir)).toBe(true);
+        writeFileSync(join(exitedProfileDir, 'profile-marker.txt'), 'exited-ok', 'utf8');
+
+        let observedExit: { readonly code: number | null; readonly signal: string | null } | null =
+          null;
+        let resolveExitObserved: (() => void) | null = null;
+        const exitObserved = new Promise<void>((resolveWait) => {
+          resolveExitObserved = resolveWait;
+        });
+        exitedHandle.onExit((code, signal) => {
+          observedExit = { code, signal };
+          resolveExitObserved?.();
+        });
+
+        const exitRes = await fetch(`http://127.0.0.1:${exitedDebugPort}/exit`, {
+          signal: AbortSignal.timeout(4_000),
+        });
+        expect(exitRes.ok).toBe(true);
+        await exitRes.text();
+
+        expect(await waitForSignalPromise(exitObserved, 4_000)).toBe(true);
+        expect(observedExit).toEqual({ code: 0, signal: null });
+        expect(exitedHandle.isAlive()).toBe(false);
+        expect(await waitForProcessExit(exitedChromePid)).toBe(true);
+        expect(await isPortListening(exitedDebugPort)).toBe(false);
+
+        const origProcessKill = process.kill.bind(process);
+        let exitedKillCalls = 0;
+        exitedKillSpy = vi
+          .spyOn(process, 'kill')
+          .mockImplementation((pid: number, signal?: string | number) => {
+            if (pid === exitedChromePid && signal !== 0) {
+              exitedKillCalls += 1;
+            }
+            return origProcessKill(pid, signal);
+          });
+
+        await exitedHandle.stop();
+        expect(exitedKillCalls).toBe(0);
+        expect(existsSync(exitedProfileDir)).toBe(false);
+
+        // Idempotent second stop() must remain a safe no-op with zero kill invocations
+        await exitedHandle.stop();
+        expect(exitedKillCalls).toBe(0);
+        exitedHandle = null;
+      } finally {
+        exitedKillSpy?.mockRestore();
+        if (exitedHandle !== null) {
+          await exitedHandle.stop();
+          exitedHandle = null;
+        }
+        if (exitedChromePid !== null && isProcessAlive(exitedChromePid)) {
+          killProcessTree(exitedChromePid);
+        }
+      }
+
+      // 2. Reverse control: Chrome process has NOT exited (exited === false) when stop() is called.
+      //    stop() MUST invoke killProcessTree exactly once (killCalls === 1), wait for debugPort
+      //    to close via waitForPortClosed, remove profileDir, and stay idempotent on repeat stop().
+      let liveHoldServer: ManagedHttpServer | null = null;
+      let liveHoldServerClosed = false;
+      let liveHandle: HeadlessChromeHandle | null = null;
+      let liveChromePid: number | null = null;
+      let liveKillSpy: ReturnType<typeof vi.spyOn> | null = null;
+
+      try {
+        let stopInitiated = false;
+        let postStopProbeCount = 0;
+        let resolveTwoProbes: (() => void) | null = null;
+        const twoProbesObserved = new Promise<void>((resolveWait) => {
+          resolveTwoProbes = resolveWait;
+        });
+
+        liveHoldServer = createManagedHttpServer((_req, res) => {
+          res.writeHead(200, { Connection: 'close' });
+          res.end('[]');
+        });
+        (liveHoldServer.server as HttpServerWithConnectionEvents).on?.('connection', () => {
+          if (!stopInitiated) {
+            return;
+          }
+          postStopProbeCount += 1;
+          if (postStopProbeCount >= 2 && resolveTwoProbes !== null) {
+            const notify = resolveTwoProbes;
+            resolveTwoProbes = null;
+            notify();
+          }
+        });
+
+        const heldDebugPort = await liveHoldServer.listen(0);
+        const liveChromeScript = [
+          `process.stderr.write('DevTools listening on ws://127.0.0.1:${heldDebugPort}/devtools/browser/r117-4-live\\n');`,
+          'setTimeout(() => {}, 30000);',
+        ].join('\n');
+
+        liveHandle = await launchHeadlessChrome({
+          chromePath: fakeChromePath,
+          tmpRoot: chromeTmpRoot,
+          debugPort: 0,
+          signal: AbortSignal.timeout(8_500),
+          spawnProcess: (_command, _args, spawnOptions) => {
+            const child = nodeChildProcess.spawn(
+              process.execPath,
+              ['-e', liveChromeScript],
+              spawnOptions,
+            );
+            if (typeof child.pid === 'number') {
+              liveChromePid = child.pid;
+            }
+            return child;
+          },
+        });
+
+        liveChromePid = liveHandle.pid;
+        const liveProfileDir = liveHandle.profileDir;
+        expect(liveHandle.debugPort).toBe(heldDebugPort);
+        expect(liveHandle.isAlive()).toBe(true);
+        expect(existsSync(liveProfileDir)).toBe(true);
+        writeFileSync(join(liveProfileDir, 'profile-marker.txt'), 'live-ok', 'utf8');
+
+        const origProcessKill = process.kill.bind(process);
+        let liveKillCalls = 0;
+        liveKillSpy = vi
+          .spyOn(process, 'kill')
+          .mockImplementation((pid: number, signal?: string | number) => {
+            if (pid === liveChromePid && signal !== 0) {
+              liveKillCalls += 1;
+            }
+            return origProcessKill(pid, signal);
+          });
+
+        stopInitiated = true;
+        let liveStopSettled = false;
+        const liveStopPromise = liveHandle.stop().then(() => {
+          liveStopSettled = true;
+        });
+
+        expect(liveHandle.isAlive()).toBe(false);
+        expect(liveKillCalls).toBe(1);
+        expect(await waitForProcessExit(liveChromePid)).toBe(true);
+        expect(await waitForSignalPromise(twoProbesObserved, 2_500)).toBe(true);
+        expect(postStopProbeCount).toBeGreaterThanOrEqual(2);
+        expect(liveStopSettled).toBe(false);
+
+        liveHoldServerClosed = true;
+        await liveHoldServer.close();
+        await liveStopPromise;
+
+        expect(liveStopSettled).toBe(true);
+        expect(liveKillCalls).toBe(1);
+        expect(await isPortListening(heldDebugPort)).toBe(false);
+        expect(existsSync(liveProfileDir)).toBe(false);
+
+        // Idempotent second stop() must not invoke killProcessTree again
+        await liveHandle.stop();
+        expect(liveKillCalls).toBe(1);
+        liveHandle = null;
+      } finally {
+        liveKillSpy?.mockRestore();
+        if (liveHoldServer !== null && !liveHoldServerClosed) {
+          liveHoldServerClosed = true;
+          await liveHoldServer.close();
+        }
+        if (liveHandle !== null) {
+          await liveHandle.stop();
+          liveHandle = null;
+        }
+        if (liveChromePid !== null && isProcessAlive(liveChromePid)) {
+          killProcessTree(liveChromePid);
+        }
+      }
+
+      // 3. Startup immediate-exit path (catch(startupErr)): child exits on startup (exited === true)
+      //    so startup error cleanup must also skip killProcessTree on the already-exited PID.
+      let startupExitedPid: number | null = null;
+      let startupProfileDir: string | null = null;
+      let startupKillSpy: ReturnType<typeof vi.spyOn> | null = null;
+      try {
+        const origProcessKill = process.kill.bind(process);
+        let startupKillCalls = 0;
+        startupKillSpy = vi
+          .spyOn(process, 'kill')
+          .mockImplementation((pid: number, signal?: string | number) => {
+            if (startupExitedPid !== null && pid === startupExitedPid && signal !== 0) {
+              startupKillCalls += 1;
+            }
+            return origProcessKill(pid, signal);
+          });
+
+        await expect(
+          launchHeadlessChrome({
+            chromePath: fakeChromePath,
+            tmpRoot: chromeTmpRoot,
+            debugPort: 0,
+            signal: AbortSignal.timeout(8_500),
+            spawnProcess: (_command, args, spawnOptions) => {
+              const userDataArg = args.find((arg) => arg.startsWith('--user-data-dir='));
+              if (userDataArg !== undefined) {
+                startupProfileDir = userDataArg.slice('--user-data-dir='.length);
+              }
+              const child = nodeChildProcess.spawn(
+                process.execPath,
+                ['-e', 'process.exit(1);'],
+                spawnOptions,
+              );
+              if (typeof child.pid === 'number') {
+                startupExitedPid = child.pid;
+              }
+              return child;
+            },
+          }),
+        ).rejects.toThrow(/Headless Chrome exited immediately on startup/);
+
+        expect(startupExitedPid).not.toBeNull();
+        expect(startupKillCalls).toBe(0);
+        if (startupProfileDir !== null) {
+          expect(existsSync(startupProfileDir)).toBe(false);
+        }
+      } finally {
+        startupKillSpy?.mockRestore();
+        if (startupExitedPid !== null && isProcessAlive(startupExitedPid)) {
+          killProcessTree(startupExitedPid);
+        }
+      }
+    } finally {
+      rmSync(chromeTmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+    }
+  }, 30_000);
 
   it('[R77-5] probeAshtideHttp sanitizes <=0, NaN, Infinity, non-number, fractional, and >32-bit timeoutMs via fallback 2_000ms instead of 1ms abort', async () => {
     const expectedRoot = resolve(getProjectRoot());

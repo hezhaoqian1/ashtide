@@ -423,7 +423,7 @@ export type CardEffect =
       readonly incomingDamageMultiplier: number;
       /** Global Ashling movement speed multiplier (> 1 raises pace). */
       readonly enemySpeedMultiplier: number;
-      /** Optional non-overheated turret heat refunded per enemy kill (clamped to [0, 1.0], default 0 = disabled; capped at <= 1.0 heat/sec, NEVER unlocks or cuts overheat, skipped when #02 kill_heat_vent is active, blocked in #22/#26 Redline). */
+      /** Optional non-overheated turret heat refunded per enemy kill (clamped to [0, 0.75], default 0 = disabled; capped at <= 0.75 heat/sec matching #807 Core Slice BE R2, NEVER unlocks or cuts overheat, skipped when #02 kill_heat_vent is active, blocked in #22/#26 Redline). */
       readonly killHeatRefund?: number;
     };
 
