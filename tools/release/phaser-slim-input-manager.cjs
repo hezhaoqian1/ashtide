@@ -51,7 +51,7 @@ function dispatchMouse (mgr, event, method, type, move)
     mgr.updateInputPlugins(type, mgr.mousePointerContainer);
 }
 
-function dispatchTouchEnd (mgr, event, method, type)
+function dispatchTouch (mgr, event, method, type, isStart)
 {
     var pointers = mgr.pointers;
     var changed = [];
@@ -64,9 +64,15 @@ function dispatchTouchEnd (mgr, event, method, type)
         {
             var pointer = pointers[i];
 
-            if (pointer.active && pointer.identifier === changedTouch.identifier)
+            if (isStart ? !pointer.active : (pointer.active && pointer.identifier === changedTouch.identifier))
             {
                 pointer[method](changedTouch, event);
+
+                if (isStart)
+                {
+                    mgr.activePointer = pointer;
+                }
+
                 changed.push(pointer);
                 break;
             }
@@ -117,8 +123,9 @@ var InputManager = new Class({
     boot ()
     {
         var s = this;
+        var dead = () => s._destroyed || s._destroying || !s.game;
 
-        if (s._booted || s._booting || s._destroyed || s._destroying || !s.game)
+        if (s._booted || s._booting || dead())
         {
             return;
         }
@@ -128,9 +135,7 @@ var InputManager = new Class({
 
         function rollback ()
         {
-            var g = slimUnsupported.createGuard();
-
-            g.off(events, [
+            slimUnsupported.createGuard().off(events, [
                 GameEvents.PRE_RENDER, s.preRender,
                 GameEvents.DESTROY, s.destroy
             ], s);
@@ -145,23 +150,17 @@ var InputManager = new Class({
 
             s.events.emit(Events.MANAGER_BOOT);
 
-            if (s._destroyed || s._destroying || !s.game)
+            if (!dead())
             {
-                rollback();
-                return;
+                events.on(GameEvents.PRE_RENDER, s.preRender, s);
             }
 
-            events.on(GameEvents.PRE_RENDER, s.preRender, s);
-
-            if (s._destroyed || s._destroying || !s.game)
+            if (!dead())
             {
-                rollback();
-                return;
+                events.once(GameEvents.DESTROY, s.destroy, s);
             }
 
-            events.once(GameEvents.DESTROY, s.destroy, s);
-
-            if (s._destroyed || s._destroying || !s.game)
+            if (dead())
             {
                 rollback();
                 return;
@@ -207,18 +206,8 @@ var InputManager = new Class({
 
         this.events.emit(Events.MANAGER_UPDATE);
 
-        if (this._destroyed)
+        for (var i = 0; i < scenes.length && !this._destroyed; i++)
         {
-            return;
-        }
-
-        for (var i = 0; i < scenes.length; i++)
-        {
-            if (this._destroyed)
-            {
-                return;
-            }
-
             var scene = scenes[i];
 
             if (scene.sys.input && scene.sys.input.updatePoll(time, delta) && this.globalTopOnly)
@@ -282,13 +271,8 @@ var InputManager = new Class({
 
         this._tempSkip = false;
 
-        for (var i = 0; i < scenes.length; i++)
+        for (var i = 0; i < scenes.length && !this._destroyed && this.game; i++)
         {
-            if (this._destroyed || !this.game)
-            {
-                return;
-            }
-
             var scene = scenes[i];
 
             if (scene && scene.sys && scene.sys.input)
@@ -305,28 +289,7 @@ var InputManager = new Class({
 
     onTouchStart (event)
     {
-        var pointers = this.pointers;
-        var changed = [];
-
-        for (var c = 0; c < event.changedTouches.length; c++)
-        {
-            var changedTouch = event.changedTouches[c];
-
-            for (var i = 1; i < pointers.length; i++)
-            {
-                var pointer = pointers[i];
-
-                if (!pointer.active)
-                {
-                    pointer.touchstart(changedTouch, event);
-                    this.activePointer = pointer;
-                    changed.push(pointer);
-                    break;
-                }
-            }
-        }
-
-        this.updateInputPlugins(CONST.TOUCH_START, changed);
+        dispatchTouch(this, event, 'touchstart', CONST.TOUCH_START, 1);
     },
 
     onTouchMove (event)
@@ -339,22 +302,12 @@ var InputManager = new Class({
         var pointers = this.pointers;
         var changed = [];
 
-        for (var c = 0; c < event.changedTouches.length; c++)
+        for (var c = 0; c < event.changedTouches.length && !this._destroyed && this.pointers; c++)
         {
-            if (this._destroyed || !this.pointers)
-            {
-                return;
-            }
-
             var changedTouch = event.changedTouches[c];
 
             for (var i = 1; i < pointers.length; i++)
             {
-                if (this._destroyed || !this.pointers)
-                {
-                    return;
-                }
-
                 var pointer = pointers[i];
 
                 if (pointer && pointer.active && pointer.identifier === changedTouch.identifier)
@@ -396,22 +349,20 @@ var InputManager = new Class({
             }
         }
 
-        if (this._destroyed)
+        if (!this._destroyed && this.pointers)
         {
-            return;
+            this.updateInputPlugins(CONST.TOUCH_MOVE, changed);
         }
-
-        this.updateInputPlugins(CONST.TOUCH_MOVE, changed);
     },
 
     onTouchEnd (event)
     {
-        dispatchTouchEnd(this, event, 'touchend', CONST.TOUCH_END);
+        dispatchTouch(this, event, 'touchend', CONST.TOUCH_END);
     },
 
     onTouchCancel (event)
     {
-        dispatchTouchEnd(this, event, 'touchcancel', CONST.TOUCH_CANCEL);
+        dispatchTouch(this, event, 'touchcancel', CONST.TOUCH_CANCEL);
     },
 
     onMouseDown (event)
@@ -448,7 +399,9 @@ var InputManager = new Class({
 
     transformPointer (pointer, pageX, pageY, wasMove)
     {
-        if (!this.scaleManager || !pointer)
+        var sm = this.scaleManager;
+
+        if (!sm || !pointer)
         {
             return;
         }
@@ -459,8 +412,8 @@ var InputManager = new Class({
         p1.x = p0.x;
         p1.y = p0.y;
 
-        var x = this.scaleManager.transformX(pageX);
-        var y = this.scaleManager.transformY(pageY);
+        var x = sm.transformX(pageX);
+        var y = sm.transformY(pageY);
         var a = pointer.smoothFactor;
 
         if (!wasMove || a === 0)

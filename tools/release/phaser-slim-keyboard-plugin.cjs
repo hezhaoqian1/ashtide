@@ -31,14 +31,8 @@ var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 function attachEventControls (ev)
 {
     ev.cancelled = 0;
-    ev.stopImmediatePropagation = function ()
-    {
-        ev.cancelled = 1;
-    };
-    ev.stopPropagation = function ()
-    {
-        ev.cancelled = -1;
-    };
+    ev.stopImmediatePropagation = () => { ev.cancelled = 1; };
+    ev.stopPropagation = () => { ev.cancelled = -1; };
 }
 
 function assertSupportedKeyEvent (methodName, event)
@@ -58,6 +52,7 @@ var KeyboardPlugin = new Class({
     function KeyboardPlugin (sceneInputPlugin)
     {
         var s = this;
+        var pe = sceneInputPlugin.pluginEvents;
 
         EventEmitter.call(s);
 
@@ -72,9 +67,9 @@ var KeyboardPlugin = new Class({
         s.prevTime = 0;
         s._started = s._destroying = s._destroyed = false;
 
-        sceneInputPlugin.pluginEvents.once(InputEvents.BOOT, s.boot, s);
-        sceneInputPlugin.pluginEvents.on(InputEvents.START, s.start, s);
-        sceneInputPlugin.pluginEvents.once(InputEvents.DESTROY, s.destroy, s);
+        pe.once(InputEvents.BOOT, s.boot, s);
+        pe.on(InputEvents.START, s.start, s);
+        pe.once(InputEvents.DESTROY, s.destroy, s);
     },
 
     boot ()
@@ -109,14 +104,15 @@ var KeyboardPlugin = new Class({
     start ()
     {
         var s = this;
+        var inputPlugin = s.sceneInputPlugin;
 
-        if (s._destroying || s._destroyed || s._started || !s.sceneInputPlugin || s.sceneInputPlugin._destroyed || !s.scene || !s.game)
+        if (s._destroying || s._destroyed || s._started || !inputPlugin || inputPlugin._destroyed || !s.scene || !s.game)
         {
             return;
         }
 
-        var managerEvents = (s.sceneInputPlugin.manager && s.sceneInputPlugin.manager.events) || null;
-        var pluginEvents = s.sceneInputPlugin.pluginEvents;
+        var managerEvents = (inputPlugin.manager && inputPlugin.manager.events) || null;
+        var pluginEvents = inputPlugin.pluginEvents;
         var gameEvents = s.game.events;
         var sceneEvents = s.scene.sys && s.scene.sys.events;
 
@@ -210,35 +206,30 @@ var KeyboardPlugin = new Class({
             var idx = keys.indexOf(key);
 
             keys[idx > -1 ? idx : key.keyCode] = key;
-
-            if (enableCapture)
+        }
+        else
+        {
+            if (!Number.isInteger(key) || key < 0)
             {
-                this.addCapture(key.keyCode);
+                return null;
             }
 
-            key.setEmitOnRepeat(emitOnRepeat);
-
-            return key;
-        }
-
-        if (!Number.isInteger(key) || key < 0)
-        {
-            return null;
-        }
-
-        if (!keys[key])
-        {
-            keys[key] = new Key(this, key);
-
-            if (enableCapture)
+            if (keys[key])
             {
-                this.addCapture(key);
+                return keys[key];
             }
 
-            keys[key].setEmitOnRepeat(emitOnRepeat);
+            key = keys[key] = new Key(this, key);
         }
 
-        return keys[key];
+        if (enableCapture)
+        {
+            this.addCapture(key.keyCode);
+        }
+
+        key.setEmitOnRepeat(emitOnRepeat);
+
+        return key;
     },
 
     removeKey (key, destroy, removeCapture)
@@ -252,26 +243,14 @@ var KeyboardPlugin = new Class({
         }
 
         var keys = this.keys;
-        var ref;
-
-        if (key instanceof Key)
-        {
-            var idx = keys.indexOf(key);
-
-            if (idx > -1)
-            {
-                ref = keys[idx];
-                keys[idx] = undefined;
-            }
-        }
-        else if (Number.isInteger(key) && key >= 0 && keys[key])
-        {
-            ref = keys[key];
-            keys[key] = undefined;
-        }
+        var idx = (key instanceof Key)
+            ? keys.indexOf(key)
+            : (Number.isInteger(key) && key >= 0 ? key : -1);
+        var ref = idx > -1 ? keys[idx] : undefined;
 
         if (ref)
         {
+            keys[idx] = undefined;
             ref.plugin = null;
 
             var g = slimUnsupported.createGuard();
@@ -323,19 +302,13 @@ var KeyboardPlugin = new Class({
 
         var queue = s.manager.queue;
 
-        if (!queue || queue.length === 0)
+        if (!queue)
         {
             return;
         }
 
-        var len = queue.length;
-
-        for (var i = 0; i < len && i < queue.length; i++)
+        for (var i = 0, len = queue.length; i < len && i < queue.length && s.isActive() && s.manager; i++)
         {
-            if (!s.isActive() || !s.manager)
-            {
-                break;
-            }
 
             var event = queue[i];
 
@@ -420,15 +393,10 @@ var KeyboardPlugin = new Class({
     shutdown ()
     {
         var s = this;
-        var managerEvents = s._managerEvents;
         var inputPlugin = s.sceneInputPlugin;
+        var managerEvents = s._managerEvents || (inputPlugin && inputPlugin.manager && inputPlugin.manager.events);
         var game = s.game;
         var scene = s.scene;
-
-        if (!managerEvents && inputPlugin && inputPlugin.manager && inputPlugin.manager.events)
-        {
-            managerEvents = inputPlugin.manager.events;
-        }
 
         s._managerEvents = null;
         s._started = false;
@@ -473,9 +441,8 @@ var KeyboardPlugin = new Class({
         }
         finally
         {
-            s._started = false;
+            s._started = s._destroying = false;
             s._destroyed = true;
-            s._destroying = false;
             s.keys = [];
             s._managerEvents = s.game = s.scene = s.settings = s.sceneInputPlugin = s.manager = null;
         }
@@ -487,9 +454,9 @@ var KeyboardPlugin = new Class({
 
         get ()
         {
-            return (this.sceneInputPlugin && this.sceneInputPlugin.manager)
-                ? this.sceneInputPlugin.manager.time
-                : 0;
+            var m = this.sceneInputPlugin && this.sceneInputPlugin.manager;
+
+            return m ? m.time : 0;
         }
 
     }

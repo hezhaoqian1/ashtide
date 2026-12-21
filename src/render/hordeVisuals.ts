@@ -78,6 +78,7 @@ export interface HorizonHordeInput {
   readonly horizonY: number;
   readonly flashEnabled: boolean;
   readonly flashIntensity: number;
+  readonly reducedMotion?: boolean | undefined;
 }
 
 export interface HorizonDustPuff {
@@ -275,7 +276,8 @@ export function computeHorizonHordeState(
 
   const reserve = sanitizeNonNegativeSaturating(input.remainingReserve);
   const farActive = sanitizeNonNegativeSaturating(input.farFieldActiveCount);
-  const timeSec = sanitizeVisualTimeSec(input.visualTimeMs);
+  const reducedMotion = input.reducedMotion === true;
+  const timeSec = reducedMotion ? 0 : sanitizeVisualTimeSec(input.visualTimeMs);
 
   const rawLeft = sanitizeFinite(input.roadLeft, DEFAULT_ROAD_LEFT);
   const rawRight = sanitizeFinite(input.roadRight, DEFAULT_ROAD_RIGHT);
@@ -287,7 +289,7 @@ export function computeHorizonHordeState(
   const rawHorizonY = sanitizeFinite(input.horizonY, DEFAULT_HORIZON_Y);
   const horizonY = Math.abs(rawHorizonY) <= 1e6 ? rawHorizonY : DEFAULT_HORIZON_Y;
 
-  const flashEnabled = input.flashEnabled === true;
+  const flashEnabled = !reducedMotion && input.flashEnabled === true;
   const rawFlashIntensity = input.flashIntensity;
   const flashIntensity =
     rawFlashIntensity === undefined
