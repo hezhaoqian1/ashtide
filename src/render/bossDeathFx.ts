@@ -115,6 +115,92 @@ function isPoolSlotTimePoisonedOrExpired(elapsedMs: number, lifeMs: number): boo
   );
 }
 
+interface TimedPoolSlotLike {
+  readonly elapsedMs: number;
+  readonly lifeMs: number;
+}
+
+interface MutableTimedPoolSlotLike extends TimedPoolSlotLike {
+  elapsedMs: number;
+  alpha: number;
+}
+
+interface ActivePoolMetaLike {
+  active: boolean;
+}
+
+function acquireTimedSlotIndex(
+  metaList: readonly ActivePoolMetaLike[],
+  slots: readonly TimedPoolSlotLike[],
+  capacity: number,
+  evictOldestWhenFull: boolean,
+): number {
+  let oldestIdx = 0;
+  let oldestRatio = -1;
+  for (let i = 0; i < capacity; i += 1) {
+    const m = metaList[i];
+    const slot = slots[i];
+    if (!m || !slot) {
+      continue;
+    }
+    if (!m.active || isPoolSlotTimePoisonedOrExpired(slot.elapsedMs, slot.lifeMs)) {
+      return i;
+    }
+    if (evictOldestWhenFull) {
+      const ratio = slot.elapsedMs / slot.lifeMs;
+      if (ratio > oldestRatio) {
+        oldestRatio = ratio;
+        oldestIdx = i;
+      }
+    }
+  }
+  return evictOldestWhenFull ? oldestIdx : -1;
+}
+
+function syncHealthyTimedView<V extends TimedPoolSlotLike, S extends V & MutableTimedPoolSlotLike>(
+  metaList: readonly ActivePoolMetaLike[],
+  slots: readonly S[],
+  view: V[],
+  capacity: number,
+  deactivatePoisoned = false,
+): number {
+  let count = 0;
+  let needsRebuild = false;
+  const prevLen = view.length;
+  for (let i = 0; i < capacity; i += 1) {
+    const m = metaList[i];
+    const slot = slots[i];
+    if (!m || !slot || !m.active) {
+      continue;
+    }
+    if (isPoolSlotTimePoisonedOrExpired(slot.elapsedMs, slot.lifeMs)) {
+      if (deactivatePoisoned) {
+        m.active = false;
+        slot.elapsedMs = 0;
+        slot.alpha = 0;
+      }
+      needsRebuild = true;
+      continue;
+    }
+    const viewItem: TimedPoolSlotLike | undefined = view[count];
+    if (!needsRebuild && (count >= prevLen || viewItem !== slot)) {
+      needsRebuild = true;
+    }
+    count += 1;
+  }
+  if (needsRebuild || count !== prevLen) {
+    view.length = 0;
+    for (let i = 0; i < capacity; i += 1) {
+      const m = metaList[i];
+      const slot = slots[i];
+      if (m && slot && m.active && !isPoolSlotTimePoisonedOrExpired(slot.elapsedMs, slot.lifeMs)) {
+        view.push(slot);
+      }
+    }
+  }
+  return count;
+}
+
 export interface BossDeathRoadBounds {
   readonly left: number;
   readonly right: number;
@@ -1124,10 +1210,22 @@ export class ScrapDebrisPool {
   }
 
   getActiveCount(): number {
+    this.activeCount = syncHealthyTimedView(
+      this.meta,
+      this.slots,
+      this.activeView,
+      BOSS_DEATH_POOL_SCRAP_CAPACITY,
+    );
     return this.activeCount;
   }
 
   getActiveView(): readonly ScrapDebrisPiece[] {
+    this.activeCount = syncHealthyTimedView(
+      this.meta,
+      this.slots,
+      this.activeView,
+      BOSS_DEATH_POOL_SCRAP_CAPACITY,
+    );
     return this.activeView;
   }
 
@@ -1294,11 +1392,24 @@ export class ScrapDebrisPool {
 
   update(dtMs: number): void {
     const dt = Math.min(sanitizeDtMs(dtMs), 60_000);
-    if (this.activeCount === 0) {
+    let hasAnyActiveMeta = false;
+    for (let i = 0; i < BOSS_DEATH_POOL_SCRAP_CAPACITY; i += 1) {
+      const m = this.meta[i];
+      if (m && m.active) {
+        hasAnyActiveMeta = true;
+        break;
+      }
+    }
+    if (!hasAnyActiveMeta) {
+      if (this.activeCount !== 0 || this.activeView.length !== 0) {
+        this.activeCount = 0;
+        this.activeView.length = 0;
+      }
       return;
     }
     if (dt === 0) {
       let expiredAny = false;
+      let liveCount = 0;
       for (let i = 0; i < BOSS_DEATH_POOL_SCRAP_CAPACITY; i += 1) {
         const m = this.meta[i];
         const slot = this.slots[i];
@@ -1311,9 +1422,11 @@ export class ScrapDebrisPool {
           slot.alpha = 0;
           slot.heatRatio = 0;
           expiredAny = true;
+        } else {
+          liveCount += 1;
         }
       }
-      if (expiredAny) {
+      if (expiredAny || this.activeCount !== liveCount || this.activeView.length !== liveCount) {
         this.rebuildActiveView();
       }
       return;
@@ -1530,18 +1643,13 @@ export class ScrapDebrisPool {
   }
 
   private rebuildActiveView(): void {
-    const out = this.activeView;
-    out.length = 0;
-    let count = 0;
-    for (let i = 0; i < BOSS_DEATH_POOL_SCRAP_CAPACITY; i += 1) {
-      const m = this.meta[i];
-      const slot = this.slots[i];
-      if (m && slot && m.active) {
-        out.push(slot);
-        count += 1;
-      }
-    }
-    this.activeCount = count;
+    this.activeCount = syncHealthyTimedView(
+      this.meta,
+      this.slots,
+      this.activeView,
+      BOSS_DEATH_POOL_SCRAP_CAPACITY,
+      true,
+    );
   }
 }
 
@@ -1562,17 +1670,14 @@ export class BossDeathFxController {
   private readonly blastSlots: MutableBossExplosionBlast[] = [];
   private readonly blastMeta: BlastMeta[] = [];
   private readonly activeExplosionsView: BossExplosionBlast[] = [];
-  private activeBlastCount = 0;
 
   private readonly ringSlots: MutableBossShockRing[] = [];
   private readonly ringMeta: RingMeta[] = [];
   private readonly activeRingsView: BossShockRing[] = [];
-  private activeRingCount = 0;
 
   private readonly smokeSlots: MutableBossSmokePuff[] = [];
   private readonly smokeMeta: SmokeMeta[] = [];
   private readonly activeSmokeView: BossSmokePuff[] = [];
-  private activeSmokeCount = 0;
 
   private readonly schedule: ScheduledDetonation[] = createInitialSchedule();
   private readonly roadBounds: MutableRoadBounds = {
@@ -2211,10 +2316,22 @@ export class BossDeathFxController {
   }
 
   getActiveExplosionsView(): readonly BossExplosionBlast[] {
+    syncHealthyTimedView(
+      this.blastMeta,
+      this.blastSlots,
+      this.activeExplosionsView,
+      BOSS_DEATH_POOL_BLAST_CAPACITY,
+    );
     return this.activeExplosionsView;
   }
 
   getActiveRingsView(): readonly BossShockRing[] {
+    syncHealthyTimedView(
+      this.ringMeta,
+      this.ringSlots,
+      this.activeRingsView,
+      BOSS_DEATH_POOL_RING_CAPACITY,
+    );
     return this.activeRingsView;
   }
 
@@ -2223,11 +2340,21 @@ export class BossDeathFxController {
   }
 
   getActiveSmokeView(): readonly BossSmokePuff[] {
+    syncHealthyTimedView(
+      this.smokeMeta,
+      this.smokeSlots,
+      this.activeSmokeView,
+      BOSS_DEATH_POOL_SMOKE_CAPACITY,
+    );
     return this.activeSmokeView;
   }
 
   getSequenceElapsedMs(): number {
-    return this.sequenceElapsedMs;
+    const v = this.sequenceElapsedMs;
+    if (!Number.isFinite(v) || v <= 0) {
+      return 0;
+    }
+    return v > MAX_SEQUENCE_ELAPSED_MS ? MAX_SEQUENCE_ELAPSED_MS : v;
   }
 
   public tickBrightCooldown(dtMs: number): void {
@@ -2319,7 +2446,6 @@ export class BossDeathFxController {
         m.active = false;
       }
     }
-    this.activeBlastCount = 0;
     this.activeExplosionsView.length = 0;
 
     for (let i = 0; i < BOSS_DEATH_POOL_RING_CAPACITY; i += 1) {
@@ -2328,7 +2454,6 @@ export class BossDeathFxController {
         m.active = false;
       }
     }
-    this.activeRingCount = 0;
     this.activeRingsView.length = 0;
 
     for (let i = 0; i < BOSS_DEATH_POOL_SMOKE_CAPACITY; i += 1) {
@@ -2337,7 +2462,6 @@ export class BossDeathFxController {
         m.active = false;
       }
     }
-    this.activeSmokeCount = 0;
     this.activeSmokeView.length = 0;
 
     for (let i = 0; i < this.schedule.length; i += 1) {
@@ -2376,9 +2500,9 @@ export class BossDeathFxController {
 
   private hasPendingOrActiveWork(): boolean {
     if (
-      this.activeBlastCount > 0 ||
-      this.activeRingCount > 0 ||
-      this.activeSmokeCount > 0 ||
+      this.getActiveExplosionsView().length > 0 ||
+      this.getActiveRingsView().length > 0 ||
+      this.getActiveSmokeView().length > 0 ||
       this.scrapPool.getActiveCount() > 0
     ) {
       return true;
@@ -2733,73 +2857,53 @@ export class BossDeathFxController {
   }
 
   private acquireBlastIndex(): number {
-    for (let i = 0; i < BOSS_DEATH_POOL_BLAST_CAPACITY; i += 1) {
-      const m = this.blastMeta[i];
-      if (m && !m.active) {
-        return i;
-      }
-    }
-    return 0;
+    return acquireTimedSlotIndex(
+      this.blastMeta,
+      this.blastSlots,
+      BOSS_DEATH_POOL_BLAST_CAPACITY,
+      true,
+    );
   }
 
   private acquireRingIndex(): number {
-    for (let i = 0; i < BOSS_DEATH_POOL_RING_CAPACITY; i += 1) {
-      const m = this.ringMeta[i];
-      if (m && !m.active) {
-        return i;
-      }
-    }
-    return 0;
+    return acquireTimedSlotIndex(
+      this.ringMeta,
+      this.ringSlots,
+      BOSS_DEATH_POOL_RING_CAPACITY,
+      true,
+    );
   }
 
   private acquireSmokeIndex(): number {
-    for (let i = 0; i < BOSS_DEATH_POOL_SMOKE_CAPACITY; i += 1) {
-      const m = this.smokeMeta[i];
-      if (m && !m.active) {
-        return i;
-      }
-    }
-    return -1;
+    return acquireTimedSlotIndex(
+      this.smokeMeta,
+      this.smokeSlots,
+      BOSS_DEATH_POOL_SMOKE_CAPACITY,
+      false,
+    );
   }
 
   private rebuildVisualViews(): void {
-    const blasts = this.activeExplosionsView;
-    blasts.length = 0;
-    let blastCount = 0;
-    for (let i = 0; i < BOSS_DEATH_POOL_BLAST_CAPACITY; i += 1) {
-      const m = this.blastMeta[i];
-      const slot = this.blastSlots[i];
-      if (m && slot && m.active) {
-        blasts.push(slot);
-        blastCount += 1;
-      }
-    }
-    this.activeBlastCount = blastCount;
-
-    const rings = this.activeRingsView;
-    rings.length = 0;
-    let ringCount = 0;
-    for (let i = 0; i < BOSS_DEATH_POOL_RING_CAPACITY; i += 1) {
-      const m = this.ringMeta[i];
-      const slot = this.ringSlots[i];
-      if (m && slot && m.active) {
-        rings.push(slot);
-        ringCount += 1;
-      }
-    }
-    this.activeRingCount = ringCount;
-
-    const smoke = this.activeSmokeView;
-    smoke.length = 0;
-    let smokeCount = 0;
-    for (let i = 0; i < BOSS_DEATH_POOL_SMOKE_CAPACITY; i += 1) {
-      const m = this.smokeMeta[i];
-      const slot = this.smokeSlots[i];
-      if (m && slot && m.active) {
-        smoke.push(slot);
-        smokeCount += 1;
-      }
-    }
-    this.activeSmokeCount = smokeCount;
+    syncHealthyTimedView(
+      this.blastMeta,
+      this.blastSlots,
+      this.activeExplosionsView,
+      BOSS_DEATH_POOL_BLAST_CAPACITY,
+      true,
+    );
+    syncHealthyTimedView(
+      this.ringMeta,
+      this.ringSlots,
+      this.activeRingsView,
+      BOSS_DEATH_POOL_RING_CAPACITY,
+      true,
+    );
+    syncHealthyTimedView(
+      this.smokeMeta,
+      this.smokeSlots,
+      this.activeSmokeView,
+      BOSS_DEATH_POOL_SMOKE_CAPACITY,
+      true,
+    );
   }
 }

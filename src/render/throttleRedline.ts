@@ -690,7 +690,7 @@ export function resolveThrottleRedlineState(
     switchElapsed >= 0 &&
     switchElapsed < THROTTLE_SWITCH_FLASH_MS
   ) {
-    if (effFlash > 0) {
+    if (!reducedMotion && effFlash > 0) {
       const linearDecay = 1 - switchElapsed / THROTTLE_SWITCH_FLASH_MS;
       switchFlashAlpha = clamp(
         SWITCH_FLASH_MAX_ALPHA * linearDecay * effFlash,
@@ -717,7 +717,7 @@ export function resolveThrottleRedlineState(
     redlineEnterRingScale = reducedMotion
       ? REDLINE_ENTER_RING_START_SCALE
       : REDLINE_ENTER_RING_START_SCALE + REDLINE_ENTER_RING_SCALE_SPAN * easeOutQuad;
-    if (effFlash > 0) {
+    if (!reducedMotion && effFlash > 0) {
       redlineEnterFlashAlpha = clamp(
         REDLINE_ENTER_FLASH_MAX_ALPHA * invProgress * invProgress * effFlash,
         0,

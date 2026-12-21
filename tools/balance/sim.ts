@@ -39,7 +39,9 @@ import {
   REDLINE_MAX_RATIO,
   MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
   MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX,
+  MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS,
   REDLINE_MIN_RATIO,
+  resolveColdBoreHeatFloor,
   RICOCHET_SEARCH_SCALE,
   ROAD_LEFT,
   ROAD_RIGHT,
@@ -424,6 +426,8 @@ interface CompiledCardMods {
   offspringCritChancePerKill: number;
   offspringCritMultPerKill: number;
   offspringMaxStacksPerTide: number;
+  offspringKillCritPrimeCooldownSec: number;
+  offspringMaxStacksCritArmorShredBonus: number;
 
   hasMutualFragility: boolean;
   fragilityKillHeatRefund: number;
@@ -472,6 +476,7 @@ interface ActiveMortarShell {
   shieldDamageMult: number;
   burnDps: number;
   burnDurationSec: number;
+  critPrimed?: boolean;
 }
 
 interface ActiveBurnZone {
@@ -500,6 +505,7 @@ interface ActiveReturningBlade {
   outboundPierceLeft: number;
   hasBounced: boolean;
   timer: number;
+  critPrimed?: boolean;
 }
 
 function getSimEnemyWorldRadiusPx(e: ActiveEnemy): number {
@@ -806,6 +812,8 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
     offspringCritChancePerKill: 0,
     offspringCritMultPerKill: 0,
     offspringMaxStacksPerTide: 0,
+    offspringKillCritPrimeCooldownSec: 0,
+    offspringMaxStacksCritArmorShredBonus: 0,
 
     hasMutualFragility: false,
     fragilityKillHeatRefund: 0,
@@ -1151,6 +1159,33 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
             mods.offspringMaxStacksPerTide,
             effect.maxStacksPerTide,
           );
+          if (
+            effect.offspringKillCritPrimeCooldownSec !== undefined &&
+            Number.isFinite(effect.offspringKillCritPrimeCooldownSec) &&
+            effect.offspringKillCritPrimeCooldownSec > 0
+          ) {
+            const nextPrimeCd = clamp(effect.offspringKillCritPrimeCooldownSec, 0, 60);
+            mods.offspringKillCritPrimeCooldownSec =
+              mods.offspringKillCritPrimeCooldownSec > 0
+                ? Math.min(mods.offspringKillCritPrimeCooldownSec, nextPrimeCd)
+                : nextPrimeCd;
+          }
+          if (
+            effect.critArmorShredBonusAtMaxStacks !== undefined &&
+            Number.isFinite(effect.critArmorShredBonusAtMaxStacks) &&
+            effect.critArmorShredBonusAtMaxStacks > 0
+          ) {
+            mods.offspringMaxStacksCritArmorShredBonus = clamp(
+              mods.offspringMaxStacksCritArmorShredBonus +
+                clamp(
+                  effect.critArmorShredBonusAtMaxStacks,
+                  0,
+                  MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS,
+                ),
+              0,
+              MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS,
+            );
+          }
           break;
         case 'mutual_fragility_pact':
           mods.hasMutualFragility = true;
@@ -1761,8 +1796,8 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.1 : 0.15;
             break;
           case 'delayed_mortar':
-            // [Commit 6N -> 7M] Rescued #18 lifts cinderlob; -0.09 on ace keeps all 13 cinderlob cards <= 82% ([R5-C3])
-            score += profile === 'ace' ? -0.09 : 0.01;
+            // [Commit 6N -> 7N] Rescued #18 + live #13 kill-reforge; -0.13 on ace keeps all 13 cinderlob cards <= 82% ([R5-C3])
+            score += profile === 'ace' ? -0.13 : 0.01;
             break;
           case 'returning_blade':
             score += 0.17;
@@ -3564,6 +3599,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     let nonFiringNonOverheatSec = 0;
     let salvoShotIndex = 0;
     let tideOffspringStacks = 0;
+    let offspringKillCritPrimed = false;
+    let offspringKillCritPrimeCooldownLeftSec = 0;
     let killVentBudget = mods.killHeatRefundMaxPerSec;
     let fragilityHeatRefundBudgetUsed = 0;
     const makeFallbackWardenDef = (tideNumber: number, hpScale: number): TidebringerDef => {
@@ -4199,6 +4236,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       extraCritChance = 0,
       shrapnelDepth = 0,
       shieldDamageMult = 1,
+      isNonRicochetDirect = false,
+      critPrimed = false,
     ): number => {
       if (!target.alive || rawDamage <= 0 || target.tbStaggerTimer > 0) {
         return 0;
@@ -4249,6 +4288,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           dmg *= 1 - bestBulwarkDr;
         }
       }
+      let effectiveArmorShred = armorShred;
       if (canCrit) {
         const critChance = clamp(
           turret.stats.critChance +
@@ -4257,11 +4297,26 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           0,
           1,
         );
-        if (critChance > 0 && rng.chance(critChance)) {
+        const naturalCrit = critChance > 0 && rng.chance(critChance);
+        const didCrit = naturalCrit || (critPrimed && isNonRicochetDirect);
+        if (didCrit) {
           const critMult =
             turret.stats.critMultiplier +
             tideOffspringStacks * mods.offspringCritMultPerKill;
           dmg *= critMult;
+          if (
+            isNonRicochetDirect &&
+            mods.offspringMaxStacksCritArmorShredBonus > 0 &&
+            mods.offspringMaxStacksPerTide > 0 &&
+            tideOffspringStacks >= mods.offspringMaxStacksPerTide &&
+            !(mods.hasPolarity && salvoShotIndex % 2 === 0 && mods.polarityEvenArmorShredMult <= 0)
+          ) {
+            effectiveArmorShred = clamp(
+              effectiveArmorShred + mods.offspringMaxStacksCritArmorShredBonus,
+              0,
+              1,
+            );
+          }
         }
       }
 
@@ -4270,7 +4325,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       let dealt = 0;
       let shieldBroken = false;
       if (target.shield > 0) {
-        const effectiveReduction = target.shieldDamageReduction * (1 - clamp(armorShred, 0, 1));
+        const effectiveReduction = target.shieldDamageReduction * (1 - clamp(effectiveArmorShred, 0, 1));
         const safeShieldMult = Number.isFinite(shieldDamageMult) && shieldDamageMult > 0 ? shieldDamageMult : 1;
         const mitigated = dmg * safeShieldMult * (1 - effectiveReduction);
         if (mitigated < target.shield) {
@@ -4482,7 +4537,14 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             // [Commit 6W / R73B-3a] Mirror live src/sim/engine.ts:8047-8080: muzzle shot pushing heat>=max immediately enters overheat; kills on that shot shave lock instead of cancelling overheat
             pendingOverheatShotKills += 1;
           } else {
-            const vented = Math.min(heat, mods.killHeatRefund, killVentBudget);
+            // [Commit 7N / #831 Core Slice BJ R2 Parity] Mirror src/sim/engine.ts:2770-2795 resolveColdBoreHeatFloor:
+            // under #07 cold_bore_burst, #02 kill_heat_vent cannot refund inside/below the cold-bore band.
+            const coldFloorHeat = mods.hasColdBore
+              ? resolveColdBoreHeatFloor(mods.coldBoreColdThreshold, effectiveHeatMax)
+              : 0;
+            const maxVentable =
+              coldFloorHeat > 0 ? Math.max(0, heat - coldFloorHeat) : heat;
+            const vented = Math.min(maxVentable, mods.killHeatRefund, killVentBudget);
             heat -= vented;
             if (Number.isFinite(killVentBudget)) {
               killVentBudget = Math.max(0, killVentBudget - vented);
@@ -4528,6 +4590,16 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           if (tideOffspringStacks < mods.offspringMaxStacksPerTide) {
             tideOffspringStacks += 1;
             telemetry.offspringHarvestStacks += 1;
+          }
+          if (
+            mods.offspringKillCritPrimeCooldownSec > 0 &&
+            overheatLockTimer <= 0 &&
+            !shotOverheatedMuzzle &&
+            !offspringKillCritPrimed &&
+            offspringKillCritPrimeCooldownLeftSec <= 1e-9
+          ) {
+            offspringKillCritPrimed = true;
+            offspringKillCritPrimeCooldownLeftSec = mods.offspringKillCritPrimeCooldownSec;
           }
         }
 
@@ -4612,6 +4684,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       knockback: number,
       isDirectHit: boolean,
       shieldDamageMult = 1,
+      critPrimed = false,
     ): number => {
       if (!target.alive || target.tbStaggerTimer > 0 || prePenaltyBaseDamage <= 0) {
         return 0;
@@ -4648,7 +4721,19 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         }
       }
 
-      return applyDamage(target, dmg, armorShred, knockback, true, false, extraCritChance, 0, shieldDamageMult);
+      return applyDamage(
+        target,
+        dmg,
+        armorShred,
+        knockback,
+        true,
+        false,
+        extraCritChance,
+        0,
+        shieldDamageMult,
+        isDirectHit,
+        isDirectHit && critPrimed,
+      );
     };
 
     const applyDirectWeaponHit = (
@@ -4657,7 +4742,17 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       armorShred: number,
       knockback: number,
       shieldDamageMult = 1,
-    ): number => applyWeaponImpact(target, prePenaltyBaseDamage, armorShred, knockback, true, shieldDamageMult);
+      critPrimed = false,
+    ): number =>
+      applyWeaponImpact(
+        target,
+        prePenaltyBaseDamage,
+        armorShred,
+        knockback,
+        true,
+        shieldDamageMult,
+        critPrimed,
+      );
 
     // [R21-A1] Zero-GC helper mirroring src/sim/engine.ts:7413 collectReservedPierceIds:
     // excludes already-hit IDs PLUS upcoming on-ray pierce targets so ricochet never steals main-ray pierces.
@@ -5540,7 +5635,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 epicenterY = e.y;
               }
               blastHitIds.push(e.id);
-              applyDirectWeaponHit(e, shell.damage, shell.armorShred, shell.knockback, shell.shieldDamageMult);
+              applyDirectWeaponHit(e, shell.damage, shell.armorShred, shell.knockback, shell.shieldDamageMult, shell.critPrimed === true);
             }
           }
 
@@ -5631,7 +5726,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             }
             const impactX = hitEnemy.x;
             const impactY = hitEnemy.y;
-            applyDirectWeaponHit(hitEnemy, blade.returnBaseDamage, blade.armorShred, blade.knockback, blade.shieldDamageMult);
+            applyDirectWeaponHit(hitEnemy, blade.returnBaseDamage, blade.armorShred, blade.knockback, blade.shieldDamageMult, blade.critPrimed === true);
             if (mods.hasRicochet && !blade.hasBounced) {
               if (
                 triggerRicochet(
@@ -5685,7 +5780,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               if (blade.outboundHitIds.length > 1) {
                 telemetry.pierceBonusHits += 1;
               }
-              applyDirectWeaponHit(hitEnemy, blade.outboundBaseDamage, blade.armorShred, blade.knockback, blade.shieldDamageMult);
+              applyDirectWeaponHit(hitEnemy, blade.outboundBaseDamage, blade.armorShred, blade.knockback, blade.shieldDamageMult, blade.critPrimed === true);
             }
             rayHitsScratch.length = 0;
           }
@@ -5772,8 +5867,14 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           fragilityHeatRefundBudgetUsed - MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC * DT;
         fragilityHeatRefundBudgetUsed = nextUsed > 1e-9 ? nextUsed : 0;
       }
+      if (offspringKillCritPrimeCooldownLeftSec > 0) {
+        const nextPrimeCd = offspringKillCritPrimeCooldownLeftSec - DT;
+        offspringKillCritPrimeCooldownLeftSec = nextPrimeCd > 1e-9 ? nextPrimeCd : 0;
+      }
       exitedOverheatLastTick = false;
       if (overheatLockTimer > 0) {
+        offspringKillCritPrimed = false;
+        offspringKillCritPrimeCooldownLeftSec = 0;
         nonFiringNonOverheatSec = 0;
         turretRecoil = 0;
         heatFlareCeaseFireSec = 0;
@@ -6672,26 +6773,36 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               fieldRepairPostHoldVolleysLeft = 0;
             }
 
-            // [Commit 7I / #751 Core Slice AU R2 Parity] Mirror src/sim/engine.ts:8000-8048 joint #07 x #14 cap (R83-3)
+            // [Commit 7I / #751 Core Slice AU R2 + Commit 7N / #831 Core Slice BJ R2 Parity]
+            // Joint #07 x (#14 | #08) direct & shield empower cap (R83-3 & R91-2)
             const rawColdBoreShieldDamageMult = shotShieldDamageMult;
             const coldBoreActiveOnShot =
               inColdBoreWindow &&
               (coldBoreShotMult > 1 || rawColdBoreShieldDamageMult > 1 || coldBoreShotShred > 0);
             const postHoldActiveOnShot =
               postHoldEmpowerShotMult > 1 || postHoldEmpowerShotShred > 0;
+            const chargeEmpowerActiveOnShot = mods.chargeDamageMult > 1;
+            const empowerActiveOnShot = postHoldActiveOnShot || chargeEmpowerActiveOnShot;
+            const chargeDirectForJoint = chargeEmpowerActiveOnShot ? mods.chargeDamageMult : 1;
+            const empowerDirectMult = postHoldEmpowerShotMult * chargeDirectForJoint;
             let combinedColdPostHoldMult = coldBoreShotMult * postHoldEmpowerShotMult;
             let combinedColdPostHoldShred = coldBoreShotShred + postHoldEmpowerShotShred;
-            if (coldBoreActiveOnShot && postHoldActiveOnShot) {
+            let effectiveJointDirect = coldBoreShotMult * empowerDirectMult;
+            if (coldBoreActiveOnShot && empowerActiveOnShot) {
+              const rawJointDirect = coldBoreShotMult * empowerDirectMult;
               if (
                 coldBoreShotMult > 1 &&
-                postHoldEmpowerShotMult > 1 &&
-                combinedColdPostHoldMult > MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT
+                empowerDirectMult > 1 &&
+                rawJointDirect > MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT
               ) {
-                combinedColdPostHoldMult = Math.max(
+                effectiveJointDirect = Math.max(
                   MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
                   coldBoreShotMult,
                   postHoldEmpowerShotMult,
+                  chargeDirectForJoint,
                 );
+                // shotDamageMult already contains chargeDirectForJoint; adjust combinedColdPostHoldMult so total equals effectiveJointDirect
+                combinedColdPostHoldMult = effectiveJointDirect / chargeDirectForJoint;
               }
               if (shotShieldDamageMult > 1) {
                 const soloColdTotalShieldMult = coldBoreShotMult * shotShieldDamageMult;
@@ -6700,11 +6811,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   soloColdTotalShieldMult,
                 );
                 if (
-                  combinedColdPostHoldMult > 0 &&
-                  combinedColdPostHoldMult * shotShieldDamageMult > jointTotalShieldCap
+                  effectiveJointDirect > 0 &&
+                  effectiveJointDirect * shotShieldDamageMult > jointTotalShieldCap
                 ) {
                   shotShieldDamageMult = clamp(
-                    jointTotalShieldCap / combinedColdPostHoldMult,
+                    jointTotalShieldCap / effectiveJointDirect,
                     1,
                     1.6,
                   );
@@ -6724,6 +6835,9 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             }
             shotDamageMult *= combinedColdPostHoldMult;
             shotArmorShred = Math.min(1, shotArmorShred + combinedColdPostHoldShred);
+            // [Commit 7N / #831 Core Slice BJ R2] Consume optional #19 offspring-kill guaranteed crit prime once per main-turret volley
+            const volleyCritPrimed = offspringKillCritPrimed;
+            offspringKillCritPrimed = false;
             // [Commit 7L / #800 Core Slice BC R2 Parity] Mirror src/sim/engine.ts:8374-8376:
             // multi-pellet/multi-beam shots grant #07 coldPierceBonus strictly to the center pellet/beam.
             const coldPierceCenterIdx = Math.floor((projCount - 1) / 2);
@@ -6739,10 +6853,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
                   coldShieldPostJoint * mods.polarityOddShieldDamageMult,
                 );
-                // [Commit 7J / #766 Core Slice AX R2 Parity] Mirror src/sim/engine.ts:8092-8123 triple #07 x #14 x #09 odd-shot <=2.25x cap (R85-5)
+                // [Commit 7J / #766 Core Slice AX R2 + Commit 7N / #831 Core Slice BJ R2 Parity]
+                // Mirror src/sim/engine.ts:8459-8487 triple #07 x (#14 | #08) x #09 odd-shot <=2.25x shield cap (R85-5 & R91-2)
                 if (
                   coldBoreActiveOnShot &&
-                  postHoldActiveOnShot &&
+                  empowerActiveOnShot &&
                   rawColdBoreShieldDamageMult > 1 &&
                   mods.polarityOddShieldDamageMult > 1
                 ) {
@@ -6751,7 +6866,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
                     soloColdTotalShieldMult,
                   );
-                  const effTripleDmgMult = combinedColdPostHoldMult * mods.polarityOddDamageMult;
+                  const effTripleDmgMult = effectiveJointDirect * mods.polarityOddDamageMult;
                   if (
                     effTripleDmgMult > 0 &&
                     effTripleDmgMult * shotShieldDamageMult > tripleTotalShieldCap
@@ -6837,6 +6952,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     shieldDamageMult: shotShieldDamageMult,
                     burnDps: burnDpsScaled,
                     burnDurationSec: turret.stats.burnDurationSec,
+                    ...(volleyCritPrimed ? { critPrimed: true } : {}),
                   });
                 }
                 break;
@@ -6926,7 +7042,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     }
                     const impactX = hitEnemy.x;
                     const impactY = hitEnemy.y;
-                    applyDirectWeaponHit(hitEnemy, baseProjDamage, shotArmorShred, shotKnockback, shotShieldDamageMult);
+                    applyDirectWeaponHit(hitEnemy, baseProjDamage, shotArmorShred, shotKnockback, shotShieldDamageMult, volleyCritPrimed);
                     if (mods.hasRicochet && !bladeHasBounced) {
                       bladeHasBounced = triggerRicochet(
                         hitEnemy,
@@ -6975,6 +7091,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     outboundPierceLeft: Math.max(0, bladeOutboundPierce - hitsLanded),
                     hasBounced: bladeHasBounced,
                     timer: turret.stats.fuseSec,
+                    ...(volleyCritPrimed ? { critPrimed: true } : {}),
                   });
                 }
                 break;
@@ -7071,7 +7188,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                       }
                     }
                     const pelletBaseDmg = baseProjDamage * distMult;
-                    applyDirectWeaponHit(hitEnemy, pelletBaseDmg, shotArmorShred, shotKnockback, shotShieldDamageMult);
+                    applyDirectWeaponHit(hitEnemy, pelletBaseDmg, shotArmorShred, shotKnockback, shotShieldDamageMult, volleyCritPrimed);
                     if (mods.hasRicochet && !pelletHasBounced) {
                       pelletHasBounced = triggerRicochet(
                         hitEnemy,
@@ -7222,7 +7339,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                         telemetry.escalatingPierceBonusDamage += hitDirectDmg - unRampedDirectDmg;
                       }
                     }
-                    applyDirectWeaponHit(hitEnemy, hitBaseDmg, hitArmorShred, shotKnockback, shotShieldDamageMult);
+                    applyDirectWeaponHit(hitEnemy, hitBaseDmg, hitArmorShred, shotKnockback, shotShieldDamageMult, volleyCritPrimed);
                     if (mods.hasRicochet && !rayHasBounced) {
                       rayHasBounced = triggerRicochet(
                         hitEnemy,

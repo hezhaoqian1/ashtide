@@ -414,6 +414,10 @@ export type CardEffect =
       readonly critMultPerOffspringKill: number;
       /** Maximum stacks per tide (resets each tide). */
       readonly maxStacksPerTide: number;
+      /** Optional cooldown in seconds ((0, 60]; 0/undefined disabled) gating guaranteed-crit priming on killing an offspring enemy (Core Slice BJ R2). */
+      readonly offspringKillCritPrimeCooldownSec?: number;
+      /** Optional extra armor shred bonus ([0, 0.30]; 0/undefined disabled) granted to main-turret crits at max offspring stacks (Core Slice BJ R2). */
+      readonly critArmorShredBonusAtMaxStacks?: number;
     }
   | {
       readonly kind: 'mutual_fragility_pact';
