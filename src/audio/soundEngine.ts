@@ -6356,6 +6356,29 @@ export class ProceduralSoundEngine {
     // Trench-lip gravel/earth eject wash (+12ms pink lowpass)
     putNoise(s, 1, N_PINK, 0.175 * durScale, 0.002, 0.12 * gainScale, F_LP, 1050, 210, 1.3, pitch, 0.012);
 
+    const clusterHits = Math.trunc(clampedHits);
+    if (clusterHits >= 5) {
+      const clusterNorm = (clusterHits - 5) / 3;
+      // Staggered (+28ms) steel-spike impale anvil harmonic bell for large clusters (5..8+)
+      putFilteredTone(
+        s,
+        3,
+        T_TRI,
+        2320 + clusterNorm * 360,
+        1660 + clusterNorm * 260,
+        (0.125 + clusterNorm * 0.022) * durScale,
+        0.001,
+        (0.068 + clusterNorm * 0.024) * gainScale,
+        F_BP,
+        2620 + clusterNorm * 400,
+        1820 + clusterNorm * 280,
+        5.2 + clusterNorm * 0.9,
+        pitch,
+        0.028,
+      );
+      return this.renderVoice(s.t[4], s.n[2], slot);
+    }
+
     return this.renderVoice(s.t[3], s.n[2], slot);
   }
 
